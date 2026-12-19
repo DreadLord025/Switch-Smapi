@@ -51,3 +51,14 @@ desktop.ini
 .idea/
 *.swp
 *~
+
+# Reference assemblies fetched by tools/fetch_reference_assemblies.py
+src/managed/refs/
+
+
+# Build outputs for compat projects and sample mod
+src/compat/**/bin/
+src/compat/**/obj/
+mods/**/bin/
+mods/**/obj/
+

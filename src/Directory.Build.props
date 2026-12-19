@@ -1,0 +1,15 @@
+<Project>
+
+  <!-- Shared build configuration for SwitchSMAPI and the StardewModdingAPI compat shim. -->
+  <PropertyGroup>
+    <!-- Folder containing the game reference assemblies. Prefer an explicit
+         StardewSwitchDump (a legal game dump), otherwise use the reference-assembly
+         folder populated by tools/fetch_reference_assemblies.py. -->
+    <StardewSwitchDump Condition="'$(StardewSwitchDump)' == ''">$(MSBuildThisFileDirectory)managed/refs</StardewSwitchDump>
+    <GameReferencePath>$(StardewSwitchDump.Replace('\','/'))</GameReferencePath>
+    <Deterministic>true</Deterministic>
+    <DebugType>portable</DebugType>
+    <MSBuildWarningsAsMessages>$(MSBuildWarningsAsMessages);MSB3277</MSBuildWarningsAsMessages>
+  </PropertyGroup>
+
+</Project>

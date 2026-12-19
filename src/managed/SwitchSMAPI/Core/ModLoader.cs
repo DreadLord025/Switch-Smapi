@@ -37,39 +37,78 @@ namespace SwitchSMAPI.Core {
         // ── Public entry point ────────────────────────────────────────────────
 
         // Path to the compat StardewModdingAPI.dll that lives next to SwitchSMAPI.dll
-        private static string? s_compatAssemblyPath;
-        private static Assembly? s_compatAssembly;
+        private static string?    s_compatAssemblyPath;
+        private static string?    s_compatDirectory;
+        private static Assembly?  s_compatAssembly;
+        private static Assembly?  s_coreInterfacesAssembly;
+        private static readonly object s_resolveLock = new();
+        private static bool       s_resolverRegistered;
 
         /// <summary>
         /// Register the AssemblyResolve hook once so PC mods that reference
-        /// "StardewModdingAPI" receive our compat shim instead of failing to load.
-        /// Call this before <see cref="LoadMods"/>.
+        /// "StardewModdingAPI" or "SMAPI.Toolkit.CoreInterfaces" receive our shim
+        /// instead of failing to load. Call this before <see cref="LoadMods"/>.
         /// </summary>
         public static void RegisterAssemblyResolver(string compatAssemblyPath) {
-            s_compatAssemblyPath = compatAssemblyPath;
+            lock (s_resolveLock) {
+                s_compatAssemblyPath = compatAssemblyPath;
+                s_compatDirectory = Path.GetDirectoryName(compatAssemblyPath);
+                if (s_resolverRegistered) return;
+                s_resolverRegistered = true;
+            }
             AppDomain.CurrentDomain.AssemblyResolve += OnAssemblyResolve;
         }
 
         private static Assembly? OnAssemblyResolve(object? sender, ResolveEventArgs args) {
-            var name = new AssemblyName(args.Name);
-            if (!string.Equals(name.Name, "StardewModdingAPI", StringComparison.OrdinalIgnoreCase))
-                return null;
+            AssemblyName name;
+            try { name = new AssemblyName(args.Name); }
+            catch { return null; }
 
-            if (s_compatAssembly != null) return s_compatAssembly;
+            lock (s_resolveLock) {
+                if (string.Equals(name.Name, "StardewModdingAPI", StringComparison.OrdinalIgnoreCase)) {
+                    if (s_compatAssembly != null) return s_compatAssembly;
+                    s_compatAssembly = TryLoadAssembly(s_compatAssemblyPath, "StardewModdingAPI.dll");
+                    return s_compatAssembly;
+                }
 
-            if (s_compatAssemblyPath != null && File.Exists(s_compatAssemblyPath)) {
-                s_compatAssembly = Assembly.LoadFrom(s_compatAssemblyPath);
-                return s_compatAssembly;
+                if (string.Equals(name.Name, "SMAPI.Toolkit.CoreInterfaces", StringComparison.OrdinalIgnoreCase)) {
+                    if (s_coreInterfacesAssembly != null) return s_coreInterfacesAssembly;
+                    s_coreInterfacesAssembly = TryLoadAssembly(
+                        s_compatDirectory != null ? Path.Combine(s_compatDirectory, "SMAPI.Toolkit.CoreInterfaces.dll") : null,
+                        "SMAPI.Toolkit.CoreInterfaces.dll");
+                    return s_coreInterfacesAssembly;
+                }
+
+                // Probe the requesting assembly's directory for mod-bundled dependencies.
+                string? requestingPath = null;
+                try { requestingPath = args.RequestingAssembly?.Location; } catch { }
+                if (string.IsNullOrEmpty(requestingPath)) {
+                    try { requestingPath = args.RequestingAssembly?.CodeBase; } catch { }
+                }
+                if (!string.IsNullOrEmpty(requestingPath) && !string.IsNullOrEmpty(name.Name)) {
+                    string? dir = Path.GetDirectoryName(requestingPath);
+                    if (!string.IsNullOrEmpty(dir)) {
+                        Assembly? local = TryLoadAssembly(Path.Combine(dir, name.Name + ".dll"), null);
+                        if (local != null) return local;
+                    }
+                }
             }
 
-            // Try same directory as SwitchSMAPI.dll
-            string dir      = Path.GetDirectoryName(typeof(ModLoader).Assembly.Location) ?? string.Empty;
-            string fallback = Path.Combine(dir, "StardewModdingAPI.dll");
-            if (File.Exists(fallback)) {
-                s_compatAssembly = Assembly.LoadFrom(fallback);
-                return s_compatAssembly;
-            }
+            return null;
+        }
 
+        private static Assembly? TryLoadAssembly(string? explicitPath, string? fallbackName) {
+            try {
+                if (!string.IsNullOrEmpty(explicitPath) && File.Exists(explicitPath))
+                    return Assembly.LoadFrom(explicitPath);
+
+                string dir = Path.GetDirectoryName(typeof(ModLoader).Assembly.Location) ?? string.Empty;
+                if (!string.IsNullOrEmpty(fallbackName) && dir.Length > 0) {
+                    string fallback = Path.Combine(dir, fallbackName);
+                    if (File.Exists(fallback))
+                        return Assembly.LoadFrom(fallback);
+                }
+            } catch { /* resolver failures fall through to the runtime */ }
             return null;
         }
 
@@ -88,9 +127,13 @@ namespace SwitchSMAPI.Core {
             // 2. Resolve dependency order
             var ordered = ResolveDependencyOrder(candidates);
 
-            // 3. Load each mod in order
+            // 3. Load each mod in order (one bad mod must never abort the others)
             foreach (var candidate in ordered) {
-                LoadOneMod(candidate);
+                try {
+                    LoadOneMod(candidate);
+                } catch (Exception ex) {
+                    _monitor.Log($"Unexpected error loading mod '{candidate.Manifest.Name}': {ex}", LogLevel.Error);
+                }
             }
 
             // 4. Print summary
@@ -105,7 +148,16 @@ namespace SwitchSMAPI.Core {
         private List<ModCandidate> DiscoverMods(string modsRoot) {
             var result = new List<ModCandidate>();
 
-            foreach (string dir in Directory.GetDirectories(modsRoot)) {
+            string[] dirs;
+            try {
+                dirs = Directory.GetDirectories(modsRoot);
+            } catch (Exception ex) {
+                _monitor.Log($"Could not read mods folder '{modsRoot}': {ex.Message}", LogLevel.Error);
+                return result;
+            }
+            Array.Sort(dirs, StringComparer.OrdinalIgnoreCase);
+
+            foreach (string dir in dirs) {
                 string manifestPath = Path.Combine(dir, "manifest.json");
                 if (!File.Exists(manifestPath)) {
                     _monitor.Log($"Skipping folder with no manifest.json: {dir}", LogLevel.Warn);
@@ -127,8 +179,8 @@ namespace SwitchSMAPI.Core {
 
                     // Check minimum API version
                     if (manifest.MinimumApiVersion != null) {
-                        var smapiVersion = SemanticVersion.Parse(typeof(ModLoader).Assembly
-                            .GetName().Version!.ToString(3));
+                        var asmVersion = typeof(ModLoader).Assembly.GetName().Version ?? new Version(1, 0, 0);
+                        var smapiVersion = SemanticVersion.Parse($"{asmVersion.Major}.{asmVersion.Minor}.{asmVersion.Build}");
                         if (smapiVersion.IsOlderThan(manifest.MinimumApiVersion)) {
                             _monitor.Log(
                                 $"Mod '{manifest.Name}' requires Switch-SMAPI {manifest.MinimumApiVersion} " +
@@ -137,7 +189,13 @@ namespace SwitchSMAPI.Core {
                         }
                     }
 
-                    string dllPath = Path.Combine(dir, manifest.EntryDll);
+                    // Resolve relative EntryDll paths safely inside the mod folder.
+                    string dllPath = Path.GetFullPath(Path.Combine(dir, manifest.EntryDll));
+                    string modDirFull = Path.GetFullPath(dir) + Path.DirectorySeparatorChar;
+                    if (!dllPath.StartsWith(modDirFull, StringComparison.OrdinalIgnoreCase)) {
+                        _monitor.Log($"Mod '{manifest.Name}': EntryDll escapes the mod folder — skipping", LogLevel.Error);
+                        continue;
+                    }
                     if (!File.Exists(dllPath)) {
                         _monitor.Log($"Mod '{manifest.Name}': EntryDll '{manifest.EntryDll}' not found at {dllPath} — skipping", LogLevel.Error);
                         continue;
@@ -155,23 +213,42 @@ namespace SwitchSMAPI.Core {
         // ── Dependency resolution (topological sort) ──────────────────────────
 
         private List<ModCandidate> ResolveDependencyOrder(List<ModCandidate> candidates) {
-            var byId  = candidates.ToDictionary(c => c.Manifest.UniqueID, StringComparer.OrdinalIgnoreCase);
-            var order = new List<ModCandidate>();
-            var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-            var inStack  = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-
-            void Visit(ModCandidate candidate) {
+            // De-duplicate UniqueIDs first (ToDictionary would throw on duplicates
+            // and abort the whole mod load).
+            var byId = new Dictionary<string, ModCandidate>(StringComparer.OrdinalIgnoreCase);
+            var unique = new List<ModCandidate>(candidates.Count);
+            foreach (var candidate in candidates) {
                 string id = candidate.Manifest.UniqueID;
-                if (visited.Contains(id)) return;
-                if (inStack.Contains(id)) {
+                if (byId.ContainsKey(id)) {
+                    _monitor.Log(
+                        $"Duplicate mod UniqueID '{id}' (folder '{candidate.Directory}') — skipping duplicate",
+                        LogLevel.Error);
+                    candidate.Skip = true;
+                    continue;
+                }
+                byId[id] = candidate;
+                unique.Add(candidate);
+            }
+
+            var order    = new List<ModCandidate>(unique.Count);
+            var state    = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase); // 0=unvisited 1=visiting 2=done
+
+            bool Visit(ModCandidate candidate) {
+                string id = candidate.Manifest.UniqueID;
+                if (state.TryGetValue(id, out int current)) {
+                    if (current == 2) return !candidate.Skip;
+                    // Cycle detected: skip the whole chain as each frame unwinds.
                     _monitor.Log($"Circular dependency detected for mod '{candidate.Manifest.Name}' — skipping", LogLevel.Error);
                     candidate.Skip = true;
-                    return;
+                    return false;
                 }
 
-                inStack.Add(id);
+                state[id] = 1;
 
                 foreach (var dep in candidate.Manifest.Dependencies) {
+                    if (dep == null || string.IsNullOrWhiteSpace(dep.UniqueID))
+                        continue;
+
                     if (!byId.TryGetValue(dep.UniqueID, out var depCandidate)) {
                         if (dep.IsRequired) {
                             _monitor.Log(
@@ -180,7 +257,8 @@ namespace SwitchSMAPI.Core {
                             candidate.Skip = true;
                         } else {
                             _monitor.Log(
-                                $"Optional dependency '{dep.UniqueID}' for '{candidate.Manifest.Name}' is not installed", LogLevel.Debug);
+                                $"Optional dependency '{dep.UniqueID}' for '{candidate.Manifest.Name}' is not installed",
+                                LogLevel.Debug);
                         }
                         continue;
                     }
@@ -192,20 +270,35 @@ namespace SwitchSMAPI.Core {
                                 $"Mod '{candidate.Manifest.Name}' requires '{dep.UniqueID}' {dep.MinimumVersion} " +
                                 $"but found {depCandidate.Manifest.Version} — skipping", LogLevel.Error);
                             candidate.Skip = true;
+                        } else {
+                            _monitor.Log(
+                                $"Optional dependency '{dep.UniqueID}' for '{candidate.Manifest.Name}' is too old " +
+                                $"({depCandidate.Manifest.Version} < {dep.MinimumVersion})", LogLevel.Debug);
                         }
                         continue;
                     }
 
-                    Visit(depCandidate);
+                    bool dependencyOk = Visit(depCandidate);
+                    if (!dependencyOk && dep.IsRequired) {
+                        _monitor.Log(
+                            $"Mod '{candidate.Manifest.Name}' requires '{dep.UniqueID}' which failed to load — skipping",
+                            LogLevel.Error);
+                        candidate.Skip = true;
+                    }
                 }
 
-                inStack.Remove(id);
-                visited.Add(id);
-
-                if (!candidate.Skip) order.Add(candidate);
+                state[id] = 2;
+                if (!candidate.Skip) {
+                    order.Add(candidate);
+                    return true;
+                }
+                return false;
             }
 
-            foreach (var c in candidates) Visit(c);
+            foreach (var c in unique) {
+                if (!state.ContainsKey(c.Manifest.UniqueID))
+                    Visit(c);
+            }
             return order;
         }
 
@@ -230,9 +323,20 @@ namespace SwitchSMAPI.Core {
             // create a circular dependency.  At runtime the compat assembly is already loaded
             // by the AssemblyResolve hook before we get here.
             //
+            Type[] exportedTypes;
+            try {
+                exportedTypes = asm.GetExportedTypes();
+            } catch (ReflectionTypeLoadException ex) {
+                exportedTypes = ex.Types.Where(t => t != null).ToArray()!;
+                _monitor.Log($"  Some types in '{name}' failed to load: {ex.Message}", LogLevel.Warn);
+            } catch (Exception ex) {
+                _monitor.Log($"  Failed to inspect types in '{name}': {ex.Message}", LogLevel.Error);
+                return;
+            }
+
             bool isSmapiMod = false;
             Type? smapiModType = null;
-            foreach (Type t in asm.GetExportedTypes()) {
+            foreach (Type t in exportedTypes) {
                 if (t.IsAbstract) continue;
                 Type? baseType = t.BaseType;
                 while (baseType != null) {
@@ -254,7 +358,7 @@ namespace SwitchSMAPI.Core {
             // ── Native SwitchSMAPI mod path ────────────────────────────────────
 
             Type? modType = null;
-            foreach (Type t in asm.GetExportedTypes()) {
+            foreach (Type t in exportedTypes) {
                 if (!t.IsAbstract && typeof(Mod).IsAssignableFrom(t)) {
                     modType = t;
                     break;
@@ -288,9 +392,12 @@ namespace SwitchSMAPI.Core {
             modInstance.Monitor     = _logManager.GetMonitor(name);
             modInstance.Helper      = helper;
 
-            // Register before calling Entry so mods can look themselves up
+            // Register before calling Entry so mods can look themselves up.
             var entry = new ModEntry(candidate.Manifest, modInstance, helper);
-            _registry.Register(entry);
+            if (!_registry.Register(entry)) {
+                _monitor.Log($"  Mod '{name}' has a duplicate UniqueID — skipping", LogLevel.Error);
+                return;
+            }
 
             // Call Entry
             try {
@@ -391,13 +498,25 @@ namespace SwitchSMAPI.Core {
 
             // Register before calling Entry so mods can look themselves up
             var entry = new SmapiModEntry(candidate.Manifest, modInstance, name);
-            _registry.RegisterSmapiMod(entry);
+            if (!_registry.RegisterSmapiMod(entry)) {
+                _monitor.Log($"  Mod '{name}' has a duplicate UniqueID — skipping", LogLevel.Error);
+                return;
+            }
 
             // Call Entry(helper) — mod declares Entry(IModHelper) on the actual type
             try {
                 var entryMethod = modType.GetMethod("Entry", BindingFlags.Instance | BindingFlags.Public);
-                entryMethod?.Invoke(modInstance, new[] { smapiHelper });
+                if (entryMethod == null) {
+                    _monitor.Log($"  PC mod '{name}' has no public Entry(IModHelper) method", LogLevel.Error);
+                    entry.HasErrors = true;
+                    return;
+                }
+                entryMethod.Invoke(modInstance, new[] { smapiHelper });
                 _monitor.Log($"  Loaded (PC mod): {name}", LogLevel.Info);
+            } catch (TargetInvocationException ex) {
+                Exception inner = ex.InnerException ?? ex;
+                _monitor.Log($"  PC mod '{name}' threw an exception in Entry(): {inner}", LogLevel.Error);
+                entry.HasErrors = true;
             } catch (Exception ex) {
                 _monitor.Log($"  PC mod '{name}' threw an exception in Entry(): {ex}", LogLevel.Error);
                 entry.HasErrors = true;

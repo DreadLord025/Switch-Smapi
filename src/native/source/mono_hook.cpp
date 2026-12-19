@@ -19,104 +19,142 @@ MonoFunctions g_mono = {};
 static fp_mono_jit_init_version s_orig_jit_init_version = nullptr;
 static bool                      s_smapi_loaded           = false;
 
-// ─── SMAPI assembly paths ─────────────────────────────────────────────────────
+// ─── SMAPI assembly lookup ────────────────────────────────────────────────────
 //
-// Atmosphere's RomFS overlay makes these paths accessible inside the game
-// process via the standard filesystem API after fsdevMountSdmc().
+// Atmosphere's RomFS overlay makes the romfs path accessible inside the game
+// process, but the standard SD path is the primary location because the
+// package installs the managed assemblies under sdmc:/SMAPI/.
+// NOTE: kept as explicit checks instead of a static pointer table so the
+// module does not need dynamic relocations in a read-only segment.
+
+static bool file_exists(const char* path) {
+    FILE* f = fopen(path, "rb");
+    if (!f)
+        return false;
+    fclose(f);
+    return true;
+}
+
+static const char* find_smapi_assembly_path(void) {
+    if (file_exists("sdmc:/SMAPI/SwitchSMAPI.dll"))
+        return "sdmc:/SMAPI/SwitchSMAPI.dll";
+    if (file_exists("romfs:/SMAPI/SwitchSMAPI.dll"))
+        return "romfs:/SMAPI/SwitchSMAPI.dll";
+    return nullptr;
+}
+
+// ─── ARM64 prologue signature for mono_jit_init_version ──────────────────────
 //
-// Primary:  SD card at sdmc:/SMAPI/
-// Fallback: Atmosphere RomFS overlay at romfs:/SMAPI/
+// If Mono is statically linked and the export table is stripped, fall back to
+// byte-pattern scanning. Mask byte 0xFF means wildcard, 0x00 means exact match.
 
-static const char* SMAPI_PATHS[] = {
-    "sdmc:/SMAPI/SwitchSMAPI.dll",
-    "romfs:/SMAPI/SwitchSMAPI.dll",
-    nullptr
-};
-
-// ─── Mono symbol names to resolve ────────────────────────────────────────────
-
-struct SymbolEntry {
-    const char* name;
-    void**      target;
-};
-
-#define SYM(fn_name, field) { fn_name, (void**)&g_mono.field }
-
-static SymbolEntry k_symbols[] = {
-    SYM("mono_jit_init_version",             jit_init_version),
-    SYM("mono_jit_init",                     jit_init),
-    SYM("mono_jit_cleanup",                  jit_cleanup),
-    SYM("mono_domain_get",                   domain_get),
-    SYM("mono_domain_set",                   domain_set),
-    SYM("mono_domain_assembly_open",         domain_assembly_open),
-    SYM("mono_assembly_get_image",           assembly_get_image),
-    SYM("mono_class_from_name",              class_from_name),
-    SYM("mono_object_get_class",             object_get_class),
-    SYM("mono_class_get_method_from_name",   class_get_method_from_name),
-    SYM("mono_method_desc_search_in_class",  method_desc_search_in_class),
-    SYM("mono_method_desc_new",              method_desc_new),
-    SYM("mono_method_desc_free",             method_desc_free),
-    SYM("mono_runtime_invoke",               runtime_invoke),
-    SYM("mono_object_new",                   object_new),
-    SYM("mono_runtime_object_init",          runtime_object_init),
-    SYM("mono_string_new",                   string_new),
-    SYM("mono_string_to_utf8",               string_to_utf8),
-    SYM("mono_free",                         mono_free),
-    SYM("mono_array_new",                    array_new),
-    SYM("mono_thread_attach",                thread_attach),
-    SYM("mono_thread_detach",                thread_detach),
-    SYM("mono_object_to_string",             object_to_string),
-    { nullptr, nullptr }
-};
-
-// ─── ARM64 prologue signatures for Mono functions ─────────────────────────────
-//
-// If Mono is statically linked and the export table is stripped, we use
-// byte-pattern scanning. These patterns are for Mono 6.12 on ARM64.
-// Each entry: { function_field_ptr, pattern_bytes, wildcard_mask, length }
-
-struct PatternEntry {
-    void**       target;
-    const u8*    pattern;
-    const u8*    mask;
-    size_t       pat_len;
-};
-
-// mono_jit_init_version: STP X29,X30,[SP,#-0x10]!; MOV X29,SP
 static const u8 k_pat_jit_init_version[]  = { 0xFD, 0x7B, 0xBF, 0xA9, 0xFD, 0x03, 0x00, 0x91 };
-static const u8 k_mask_jit_init_version[] = { 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF };
+static const u8 k_mask_jit_init_version[] = { 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00 };
 
 // ─── Symbol resolution ────────────────────────────────────────────────────────
+
+#define RESOLVE_FIELD(base, field, sym_name, resolved)                            \
+    do {                                                                          \
+        if (!g_mono.field) {                                                      \
+            uptr addr = elf_get_export((base), (sym_name));                       \
+            if (addr) {                                                           \
+                g_mono.field = reinterpret_cast<decltype(g_mono.field)>(addr);   \
+                LOG_I(TAG, "Resolved %-45s @ 0x%016llX", (sym_name),              \
+                      static_cast<unsigned long long>(addr));                     \
+                ++(resolved);                                                     \
+            }                                                                     \
+        }                                                                         \
+    } while (0)
+
+static bool all_symbols_resolved(void) {
+    return g_mono.jit_init_version &&
+           g_mono.jit_init &&
+           g_mono.jit_cleanup &&
+           g_mono.domain_get &&
+           g_mono.domain_set &&
+           g_mono.domain_assembly_open &&
+           g_mono.assembly_get_image &&
+           g_mono.class_from_name &&
+           g_mono.object_get_class &&
+           g_mono.class_get_method_from_name &&
+           g_mono.method_desc_search_in_class &&
+           g_mono.method_desc_new &&
+           g_mono.method_desc_free &&
+           g_mono.runtime_invoke &&
+           g_mono.object_new &&
+           g_mono.runtime_object_init &&
+           g_mono.string_new &&
+           g_mono.string_to_utf8 &&
+           g_mono.mono_free &&
+           g_mono.array_new &&
+           g_mono.thread_attach &&
+           g_mono.thread_detach &&
+           g_mono.object_to_string;
+}
+
+static int count_resolved_symbols(void) {
+    int n = 0;
+    if (g_mono.jit_init_version)            ++n;
+    if (g_mono.jit_init)                    ++n;
+    if (g_mono.jit_cleanup)                 ++n;
+    if (g_mono.domain_get)                  ++n;
+    if (g_mono.domain_set)                  ++n;
+    if (g_mono.domain_assembly_open)        ++n;
+    if (g_mono.assembly_get_image)          ++n;
+    if (g_mono.class_from_name)             ++n;
+    if (g_mono.object_get_class)            ++n;
+    if (g_mono.class_get_method_from_name)  ++n;
+    if (g_mono.method_desc_search_in_class) ++n;
+    if (g_mono.method_desc_new)             ++n;
+    if (g_mono.method_desc_free)            ++n;
+    if (g_mono.runtime_invoke)              ++n;
+    if (g_mono.object_new)                  ++n;
+    if (g_mono.runtime_object_init)         ++n;
+    if (g_mono.string_new)                  ++n;
+    if (g_mono.string_to_utf8)              ++n;
+    if (g_mono.mono_free)                   ++n;
+    if (g_mono.array_new)                   ++n;
+    if (g_mono.thread_attach)               ++n;
+    if (g_mono.thread_detach)               ++n;
+    if (g_mono.object_to_string)            ++n;
+    return n;
+}
 
 int mono_hook_resolve(void) {
     ModuleInfo modules[MODULE_MAX];
     int mod_count = elf_enumerate_modules(modules);
     int resolved  = 0;
-    int total     = 0;
 
-    // Count total symbols
-    for (int i = 0; k_symbols[i].name; ++i) ++total;
-
-    // Try each module as a potential Mono host
-    for (int m = 0; m < mod_count; ++m) {
+    // Try every loaded module until every symbol is resolved.
+    for (int m = 0; m < mod_count && !all_symbols_resolved(); ++m) {
         uptr base = modules[m].base;
 
-        for (int i = 0; k_symbols[i].name; ++i) {
-            if (*k_symbols[i].target) continue; // already found
-
-            uptr addr = elf_get_export(base, k_symbols[i].name);
-            if (addr) {
-                *k_symbols[i].target = (void*)addr;
-                LOG_I(TAG, "Resolved %-45s @ 0x%016llX", k_symbols[i].name, (unsigned long long)addr);
-                ++resolved;
-            }
-        }
-
-        // Stop scanning other modules if we found the critical function
-        if (g_mono.jit_init_version) break;
+        RESOLVE_FIELD(base, jit_init_version,            "mono_jit_init_version",             resolved);
+        RESOLVE_FIELD(base, jit_init,                    "mono_jit_init",                     resolved);
+        RESOLVE_FIELD(base, jit_cleanup,                 "mono_jit_cleanup",                  resolved);
+        RESOLVE_FIELD(base, domain_get,                  "mono_domain_get",                   resolved);
+        RESOLVE_FIELD(base, domain_set,                  "mono_domain_set",                   resolved);
+        RESOLVE_FIELD(base, domain_assembly_open,        "mono_domain_assembly_open",         resolved);
+        RESOLVE_FIELD(base, assembly_get_image,          "mono_assembly_get_image",           resolved);
+        RESOLVE_FIELD(base, class_from_name,             "mono_class_from_name",              resolved);
+        RESOLVE_FIELD(base, object_get_class,            "mono_object_get_class",             resolved);
+        RESOLVE_FIELD(base, class_get_method_from_name,  "mono_class_get_method_from_name",   resolved);
+        RESOLVE_FIELD(base, method_desc_search_in_class, "mono_method_desc_search_in_class",  resolved);
+        RESOLVE_FIELD(base, method_desc_new,             "mono_method_desc_new",              resolved);
+        RESOLVE_FIELD(base, method_desc_free,            "mono_method_desc_free",             resolved);
+        RESOLVE_FIELD(base, runtime_invoke,              "mono_runtime_invoke",               resolved);
+        RESOLVE_FIELD(base, object_new,                  "mono_object_new",                   resolved);
+        RESOLVE_FIELD(base, runtime_object_init,         "mono_runtime_object_init",          resolved);
+        RESOLVE_FIELD(base, string_new,                  "mono_string_new",                   resolved);
+        RESOLVE_FIELD(base, string_to_utf8,              "mono_string_to_utf8",               resolved);
+        RESOLVE_FIELD(base, mono_free,                   "mono_free",                         resolved);
+        RESOLVE_FIELD(base, array_new,                   "mono_array_new",                    resolved);
+        RESOLVE_FIELD(base, thread_attach,               "mono_thread_attach",                resolved);
+        RESOLVE_FIELD(base, thread_detach,               "mono_thread_detach",                resolved);
+        RESOLVE_FIELD(base, object_to_string,            "mono_object_to_string",             resolved);
     }
 
-    // Fall back to pattern scanning for any unresolved critical symbols
+    // Fall back to pattern scanning for the critical symbol if exports are stripped.
     if (!g_mono.jit_init_version) {
         LOG_W(TAG, "Export scan failed for mono_jit_init_version — trying pattern scan");
         for (int m = 0; m < mod_count; ++m) {
@@ -126,17 +164,21 @@ int mono_hook_resolve(void) {
                                          k_mask_jit_init_version,
                                          sizeof(k_pat_jit_init_version));
             if (addr) {
-                g_mono.jit_init_version = (fp_mono_jit_init_version)addr;
-                LOG_I(TAG, "Pattern-found mono_jit_init_version @ 0x%016llX", (unsigned long long)addr);
+                g_mono.jit_init_version = reinterpret_cast<fp_mono_jit_init_version>(addr);
+                LOG_I(TAG, "Pattern-found mono_jit_init_version @ 0x%016llX",
+                      static_cast<unsigned long long>(addr));
                 ++resolved;
                 break;
             }
         }
     }
 
-    LOG_I(TAG, "Resolved %d / %d Mono symbols", resolved, total);
+    resolved = count_resolved_symbols();
+    LOG_I(TAG, "Resolved %d / 23 Mono symbols", resolved);
     return resolved;
 }
+
+#undef RESOLVE_FIELD
 
 // ─── Our mono_jit_init_version hook ──────────────────────────────────────────
 
@@ -147,16 +189,19 @@ static MonoDomain* hook_mono_jit_init_version(const char* file,
           file ? file : "(null)",
           runtime_version ? runtime_version : "(null)");
 
-    // Call the original to create the domain
+    if (!s_orig_jit_init_version)
+        return nullptr;
+
+    // Call the original to create the domain.
     MonoDomain* domain = s_orig_jit_init_version(file, runtime_version);
 
     if (domain && !s_smapi_loaded) {
-        LOG_I(TAG, "MonoDomain created at 0x%016llX — loading Switch-SMAPI", (unsigned long long)(uptr)domain);
+        LOG_I(TAG, "MonoDomain created at 0x%016llX — loading Switch-SMAPI",
+              static_cast<unsigned long long>(reinterpret_cast<uptr>(domain)));
         s_smapi_loaded = mono_load_smapi(domain);
 
-        if (!s_smapi_loaded) {
+        if (!s_smapi_loaded)
             LOG_E(TAG, "Failed to load Switch-SMAPI managed assembly");
-        }
     }
 
     return domain;
@@ -169,9 +214,9 @@ int mono_hook_install(void) {
     }
 
     int rc = hook_install(
-        (void*)g_mono.jit_init_version,
-        (void*)hook_mono_jit_init_version,
-        (void**)&s_orig_jit_init_version);
+        reinterpret_cast<void*>(g_mono.jit_init_version),
+        reinterpret_cast<void*>(&hook_mono_jit_init_version),
+        reinterpret_cast<void**>(&s_orig_jit_init_version));
 
     if (SMAPI_SUCCEEDED(rc)) {
         LOG_I(TAG, "Hook installed on mono_jit_init_version");
@@ -182,9 +227,9 @@ int mono_hook_install(void) {
 // ─── Load the managed SMAPI assembly and call its entry point ────────────────
 
 bool mono_load_smapi(MonoDomain* domain) {
-    if (!g_mono.domain_assembly_open  ||
-        !g_mono.assembly_get_image    ||
-        !g_mono.class_from_name       ||
+    if (!g_mono.domain_assembly_open ||
+        !g_mono.assembly_get_image ||
+        !g_mono.class_from_name ||
         !g_mono.class_get_method_from_name ||
         !g_mono.runtime_invoke)
     {
@@ -192,24 +237,13 @@ bool mono_load_smapi(MonoDomain* domain) {
         return false;
     }
 
-    // Find the assembly on disk
-    const char* smapi_path = nullptr;
-    for (int i = 0; SMAPI_PATHS[i]; ++i) {
-        FILE* f = fopen(SMAPI_PATHS[i], "rb");
-        if (f) {
-            fclose(f);
-            smapi_path = SMAPI_PATHS[i];
-            LOG_I(TAG, "Found SwitchSMAPI.dll at: %s", smapi_path);
-            break;
-        }
-    }
-
+    const char* smapi_path = find_smapi_assembly_path();
     if (!smapi_path) {
         LOG_E(TAG, "SwitchSMAPI.dll not found in any search path");
         return false;
     }
+    LOG_I(TAG, "Found SwitchSMAPI.dll at: %s", smapi_path);
 
-    // Load the assembly into the domain
     MonoAssembly* asm_smapi = g_mono.domain_assembly_open(domain, smapi_path);
     if (!asm_smapi) {
         LOG_E(TAG, "mono_domain_assembly_open failed for: %s", smapi_path);
@@ -223,62 +257,50 @@ bool mono_load_smapi(MonoDomain* domain) {
         return false;
     }
 
-    // Find SwitchSMAPI.Core.Program
     MonoClass* klass = g_mono.class_from_name(image, "SwitchSMAPI.Core", "Program");
     if (!klass) {
         LOG_E(TAG, "Could not find class SwitchSMAPI.Core.Program");
         return false;
     }
 
-    // Find SmapiMain(string[])
     MonoMethod* method = g_mono.class_get_method_from_name(klass, "SmapiMain", 1);
     if (!method) {
         LOG_E(TAG, "Could not find method Program.SmapiMain(string[])");
         return false;
     }
 
-    // Attach a Mono thread so we can call into managed code
+    // Attach a Mono thread so we can call into managed code.
     MonoThread* thread = nullptr;
-    if (g_mono.thread_attach) {
+    if (g_mono.thread_attach)
         thread = g_mono.thread_attach(domain);
-    }
 
-    // Build args array: string[] { "switch" }
-    MonoClass* string_class = g_mono.class_from_name(image, "System", "String");
-    void* args_array_ptr = nullptr;
-    if (string_class && g_mono.array_new && g_mono.string_new) {
-        MonoArray* arr = g_mono.array_new(domain, string_class, 1);
-        MonoString* arg0 = g_mono.string_new(domain, "switch");
-        // mono_array_set is a macro in mono headers; use direct memory write here
-        // The array data starts at offset sizeof(MonoArray) from the object
-        // For simplicity, pass null args array (SmapiMain handles null)
-        args_array_ptr = arr;
-        (void)arg0;
-    }
-
-    // Invoke Program.SmapiMain(args)
-    void* invoke_args[1] = { args_array_ptr };
+    // Program.SmapiMain ignores its argument; passing null avoids depending on
+    // corlib string/array helpers that may not be exported by the runtime.
+    void* invoke_args[1] = { nullptr };
     MonoObject* exc = nullptr;
     g_mono.runtime_invoke(method, nullptr, invoke_args, &exc);
 
     if (exc) {
         if (g_mono.object_to_string && g_mono.string_to_utf8) {
             MonoObject* exc2 = nullptr;
-            MonoString* exc_str = (MonoString*)g_mono.object_to_string(exc, &exc2);
+            MonoString* exc_str = reinterpret_cast<MonoString*>(g_mono.object_to_string(exc, &exc2));
             if (exc_str && !exc2) {
                 char* msg = g_mono.string_to_utf8(exc_str);
                 LOG_E(TAG, "SmapiMain threw exception: %s", msg ? msg : "(null)");
-                if (msg && g_mono.mono_free) g_mono.mono_free(msg);
+                if (msg && g_mono.mono_free)
+                    g_mono.mono_free(msg);
             }
         } else {
             LOG_E(TAG, "SmapiMain threw an unhandled exception");
         }
-        if (thread && g_mono.thread_detach) g_mono.thread_detach(thread);
+        if (thread && g_mono.thread_detach)
+            g_mono.thread_detach(thread);
         return false;
     }
 
     LOG_I(TAG, "SmapiMain returned successfully — mods are loaded");
-    if (thread && g_mono.thread_detach) g_mono.thread_detach(thread);
+    if (thread && g_mono.thread_detach)
+        g_mono.thread_detach(thread);
     return true;
 }
 

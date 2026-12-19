@@ -1,28 +1,21 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
-using System.Text;
 
 namespace SwitchSMAPI.Framework.Logging {
 
     /// <summary>Writes log messages for one source (a mod or SMAPI itself).</summary>
     public class Monitor : IMonitor {
 
-        // ── State ──────────────────────────────────────────────────────────────
-
         private readonly string          _source;
         private readonly LogManager      _manager;
         private readonly HashSet<string> _onceSeen = new HashSet<string>(StringComparer.Ordinal);
-
-        // ── Construction ──────────────────────────────────────────────────────
+        private readonly object          _onceLock = new object();
 
         internal Monitor(string source, LogManager manager, bool verbose = false) {
             _source   = source ?? "(unknown)";
             _manager  = manager;
             IsVerbose = verbose;
         }
-
-        // ── IMonitor ──────────────────────────────────────────────────────────
 
         public bool IsVerbose { get; }
 
@@ -31,8 +24,12 @@ namespace SwitchSMAPI.Framework.Logging {
         }
 
         public void LogOnce(string message, LogLevel level = LogLevel.Trace) {
-            if (_onceSeen.Add(message))
-                Log(message, level);
+            bool shouldLog;
+            lock (_onceLock) {
+                shouldLog = _onceSeen.Add(message ?? string.Empty);
+            }
+            if (shouldLog)
+                Log(message!, level);
         }
 
         public void VerboseLog(string message) {

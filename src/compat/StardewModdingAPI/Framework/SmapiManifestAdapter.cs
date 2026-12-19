@@ -1,94 +1,107 @@
+using System;
 using System.Collections.Generic;
 using System.Linq;
+using Newtonsoft.Json.Linq;
 using InternalManifest   = SwitchSMAPI.Framework.IManifest;
-using InternalSemVer     = SwitchSMAPI.Framework.ISemanticVersion;
 using InternalDependency = SwitchSMAPI.Framework.IManifestDependency;
+using InternalVersion    = SwitchSMAPI.Framework.ISemanticVersion;
 
 namespace StardewModdingAPI.Framework {
 
-    /// <summary>
-    /// Wraps <see cref="InternalManifest"/> as <see cref="IManifest"/> so the compat layer
-    /// can pass manifests loaded by the internal engine to PC-mod helpers without a type mismatch.
-    /// </summary>
+    /// <summary>Adapts the internal manifest to the upstream SMAPI 4.5.2 <see cref="IManifest"/> contract.</summary>
     internal sealed class SmapiManifestAdapter : IManifest {
-
         private readonly InternalManifest _inner;
+        private readonly IManifestDependency[] _dependencies;
+        private readonly ISemanticVersion? _minimumGameVersion;
+        private readonly IManifestContentPackFor? _contentPackFor;
+        private readonly string[] _updateKeys;
 
-        public SmapiManifestAdapter(InternalManifest inner) => _inner = inner;
+        public SmapiManifestAdapter(InternalManifest inner) {
+            _inner = inner ?? throw new ArgumentNullException(nameof(inner));
 
-        public string            Name              => _inner.Name;
-        public string            Author            => _inner.Author;
-        public ISemanticVersion  Version           => new SmapiSemanticVersionAdapter(_inner.Version);
-        public string            Description       => _inner.Description;
-        public string            UniqueID          => _inner.UniqueID;
-        public string            EntryDll          => _inner.EntryDll;
-        public ISemanticVersion? MinimumApiVersion =>
-            _inner.MinimumApiVersion != null
-                ? new SmapiSemanticVersionAdapter(_inner.MinimumApiVersion)
-                : null;
-        public IManifestDependency[] Dependencies  =>
-            _inner.Dependencies.Select(d => (IManifestDependency)new DependencyAdapter(d)).ToArray();
-        public IDictionary<string, object?> ExtraFields => _inner.ExtraFields;
+            _dependencies = _inner.Dependencies
+                .Select(d => (IManifestDependency)new DependencyAdapter(d))
+                .ToArray();
 
-        // ── Dependency adapter ────────────────────────────────────────────────
+            _inner.ExtraFields.TryGetValue("MinimumGameVersion", out object? minGame);
+            _minimumGameVersion = TryParseVersion(minGame);
+
+            _inner.ExtraFields.TryGetValue("ContentPackFor", out object? cp);
+            _contentPackFor = BuildContentPackFor(cp);
+
+            _inner.ExtraFields.TryGetValue("UpdateKeys", out object? uk);
+            _updateKeys = BuildUpdateKeys(uk);
+
+            var extra = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+            foreach (var kvp in _inner.ExtraFields)
+                extra[kvp.Key] = kvp.Value!;
+            ExtraFields = extra;
+        }
+
+        public string Name => _inner.Name;
+        public string Author => _inner.Author;
+        public string Description => _inner.Description;
+        public string UniqueID => _inner.UniqueID;
+        public string? EntryDll => _inner.EntryDll;
+        public ISemanticVersion Version => ToCompatVersion(_inner.Version);
+        public ISemanticVersion? MinimumApiVersion => ToCompatVersion(_inner.MinimumApiVersion);
+        public ISemanticVersion? MinimumGameVersion => _minimumGameVersion;
+        public IManifestContentPackFor? ContentPackFor => _contentPackFor;
+        public IManifestDependency[] Dependencies => _dependencies;
+        public string[] UpdateKeys => _updateKeys;
+        public IDictionary<string, object> ExtraFields { get; }
+
+        private static ISemanticVersion? ToCompatVersion(InternalVersion? version) {
+            if (version == null) return null;
+            string text = version.ToString();
+            try { return new SemanticVersion(text); }
+            catch (Exception) {
+                return new SemanticVersion(
+                    version.MajorVersion, version.MinorVersion, version.PatchVersion,
+                    version.PrereleaseTag, version.BuildMetadata);
+            }
+        }
+
+        private static ISemanticVersion? TryParseVersion(object? value) {
+            if (value == null) return null;
+            string? text = value is JToken token ? token.ToString() : value?.ToString();
+            if (string.IsNullOrWhiteSpace(text)) return null;
+            try { return new SemanticVersion(text!); }
+            catch { return null; }
+        }
+
+        private static IManifestContentPackFor? BuildContentPackFor(object? value) {
+            if (value is not JObject obj) return null;
+            string? id = obj.Value<string>("UniqueID") ?? obj.Value<string>("UniqueId");
+            if (string.IsNullOrWhiteSpace(id)) return null;
+            return new ContentPackForAdapter(id!, TryParseVersion(obj["MinimumVersion"]));
+        }
+
+        private static string[] BuildUpdateKeys(object? value) {
+            if (value is JArray arr)
+                return arr.Values<string>()?.Where(s => !string.IsNullOrWhiteSpace(s)).ToArray() ?? Array.Empty<string>();
+            if (value is string[] strings)
+                return strings;
+            if (value is string single && !string.IsNullOrWhiteSpace(single))
+                return new[] { single };
+            return Array.Empty<string>();
+        }
 
         private sealed class DependencyAdapter : IManifestDependency {
-            private readonly InternalDependency _d;
-            public DependencyAdapter(InternalDependency d) => _d = d;
-            public string            UniqueID       => _d.UniqueID;
-            public ISemanticVersion? MinimumVersion =>
-                _d.MinimumVersion != null ? new SmapiSemanticVersionAdapter(_d.MinimumVersion) : null;
-            public bool IsRequired => _d.IsRequired;
-        }
-    }
-
-    /// <summary>
-    /// Wraps <see cref="InternalSemVer"/> as <see cref="ISemanticVersion"/>
-    /// for use by the compat manifest adapter.
-    /// </summary>
-    internal sealed class SmapiSemanticVersionAdapter : ISemanticVersion {
-
-        private readonly InternalSemVer _inner;
-
-        public SmapiSemanticVersionAdapter(InternalSemVer inner) => _inner = inner;
-
-        public int     MajorVersion  => _inner.MajorVersion;
-        public int     MinorVersion  => _inner.MinorVersion;
-        public int     PatchVersion  => _inner.PatchVersion;
-        public string? PrereleaseTag => _inner.PrereleaseTag;
-        public string? BuildMetadata => _inner.BuildMetadata;
-
-        public bool IsOlderThan(ISemanticVersion? other) {
-            if (other == null) return false;
-            return CompareTo(other) < 0;
+            private readonly InternalDependency _inner;
+            public DependencyAdapter(InternalDependency inner) { _inner = inner; }
+            public string UniqueID => _inner.UniqueID;
+            public ISemanticVersion? MinimumVersion => ToCompatVersion(_inner.MinimumVersion);
+            public bool IsRequired => _inner.IsRequired;
         }
 
-        public bool IsNewerThan(ISemanticVersion? other) {
-            if (other == null) return true;
-            return CompareTo(other) > 0;
+        private sealed class ContentPackForAdapter : IManifestContentPackFor {
+            public ContentPackForAdapter(string uniqueId, ISemanticVersion? minimumVersion) {
+                UniqueID = uniqueId;
+                MinimumVersion = minimumVersion;
+            }
+            public string UniqueID { get; }
+            public ISemanticVersion? MinimumVersion { get; }
         }
-
-        public bool IsBetween(ISemanticVersion? min, ISemanticVersion? max)
-            => (min == null || !IsOlderThan(min)) && (max == null || !IsNewerThan(max));
-
-        public bool IsPrerelease() => !string.IsNullOrEmpty(PrereleaseTag);
-
-        public int CompareTo(ISemanticVersion? other) {
-            if (other == null) return 1;
-            int c = MajorVersion.CompareTo(other.MajorVersion);
-            if (c != 0) return c;
-            c = MinorVersion.CompareTo(other.MinorVersion);
-            if (c != 0) return c;
-            c = PatchVersion.CompareTo(other.PatchVersion);
-            if (c != 0) return c;
-            bool thisPre  = IsPrerelease();
-            bool otherPre = other.IsPrerelease();
-            if (thisPre && !otherPre) return -1;
-            if (!thisPre && otherPre) return 1;
-            return string.Compare(PrereleaseTag, other.PrereleaseTag,
-                System.StringComparison.OrdinalIgnoreCase);
-        }
-
-        public override string ToString() => _inner.ToString() ?? $"{MajorVersion}.{MinorVersion}.{PatchVersion}";
     }
 }

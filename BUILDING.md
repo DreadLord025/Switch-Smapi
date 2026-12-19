@@ -1,166 +1,140 @@
 # Building Switch-SMAPI
 
-This document covers building both the native ARM64 bootstrap module and the managed C# SMAPI framework from source.
+This document covers building the native ARM64 bootstrap, the managed C#
+engine and the SMAPI 4.5.2 compat shim, and assembling the SD-card package.
+Windows, Linux and macOS are supported; Docker is the easiest way to get the
+devkitARM/devkitA64 toolchain on Windows.
 
 ## Prerequisites
 
-### Native bootstrap (C++)
-
-Install [devkitPro](https://devkitpro.org/wiki/Getting_Started) with the Switch development package:
-
-```bash
-# macOS / Linux — use the devkitPro pacman installer
-sudo dkp-pacman -S switch-dev
-```
-
-Required packages installed by `switch-dev`:
-
-- `devkitA64` — ARM64 cross-compiler toolchain (`aarch64-none-elf-g++`)
-- `libnx` — Nintendo Switch homebrew library
-- `switch-tools` — `elf2nso`, `npdm-tool`, `nacptool`, etc.
-
-Verify the installation:
-
-```bash
-source /etc/profile.d/devkit-env.sh
-echo $DEVKITPRO    # should print /opt/devkitpro
-aarch64-none-elf-g++ --version
-```
-
 ### Managed framework (C#)
 
-Install the [.NET SDK](https://dotnet.microsoft.com/download) 6.0 or newer:
+- [.NET SDK](https://dotnet.microsoft.com/download) 8.0 or newer (tested with
+  .NET SDK 10.0.401).
+- `python3` (or `py` on Windows) for the helper scripts.
+
+The projects target `netstandard2.0`.
+
+### Native bootstrap (C++)
+
+Either use the official Docker image (recommended on Windows):
 
 ```bash
-dotnet --version   # 6.0.x or newer
+docker run --rm -v "$PWD/src/native:/work" -w /work devkitpro/devkita64:latest \
+  bash -lc '. /etc/profile.d/devkit-env.sh && make -j4'
 ```
 
-The project targets `netstandard2.0` so it is compatible with the Mono runtime on Switch.
+or install [devkitPro](https://devkitpro.org/wiki/Getting_Started) locally with
+`switch-dev` (`devkitA64`, `libnx`, `switch-tools`) and run `make` in
+`src/native`.
 
-## Building the native bootstrap
+## Build steps
+
+### 1. Fetch reference assemblies (or use a game dump)
+
+The managed projects need Stardew Valley / MonoGame / SMAPI Toolkit reference
+assemblies at compile time. Reference assemblies (metadata only) can be
+downloaded into the git-ignored `src/managed/refs/`:
 
 ```bash
-cd src/native
-make
+python3 tools/fetch_reference_assemblies.py
 ```
 
-This produces `SwitchSMAPI_Bootstrap.nso` in `src/native/output/`.  The Makefile invokes `elf2nso` automatically after linking.
-
-### Make targets
-
-| Target | Description |
-|---|---|
-| `make` / `make all` | Full release build |
-| `make debug` | Debug build with `-g3`, assertions enabled |
-| `make clean` | Remove build artefacts |
-
-### Output
-
-```
-src/native/output/
-├── SwitchSMAPI_Bootstrap.elf   Intermediate ELF (kept for debugging)
-└── SwitchSMAPI_Bootstrap.nso   Final NSO module to deploy as subsdk9
-```
-
-## Building the managed framework
-
-The solution (`src/managed/SwitchSMAPI.sln`) contains two projects:
-
-| Project | Output DLL | Purpose |
-|---|---|---|
-| `SwitchSMAPI` | `SwitchSMAPI.dll` | Core engine — mod loader, event system, helpers |
-| `StardewModdingAPI` | `StardewModdingAPI.dll` | Binary-compat shim for unmodified PC mods |
-
-### Quick build (engine only, no game DLLs required)
+Alternatively use a legal game dump:
 
 ```bash
-cd src/managed
-dotnet build SwitchSMAPI.sln --configuration Release
-```
-
-This builds `SwitchSMAPI.dll` fully. The compat shim builds but **world/player events** that directly reference `StardewValley.GameLocation` and `StardewValley.Farmer` will compile without game-type resolution — they need the game DLLs for a functional build.
-
-### Full build (with game DLLs)
-
-Provide the path to a legal game assembly dump:
-
-```bash
-cd src/managed
-dotnet build SwitchSMAPI.sln --configuration Release \
+dotnet build src/managed/SwitchSMAPI.sln --configuration Release \
     /p:StardewSwitchDump=/path/to/switch-game-dump/managed
 ```
 
-`StardewSwitchDump` must point to the folder containing `Stardew Valley.dll`, `MonoGame.Framework.dll`, and `xTile.dll` extracted from a legally-owned Switch cartridge or eShop dump.
+`StardewSwitchDump` must contain `Stardew Valley.dll`, `MonoGame.Framework.dll`,
+`xTile.dll`, etc.
 
-### Output assemblies
+### 2. Build the managed solution
+
+```bash
+dotnet build src/managed/SwitchSMAPI.sln --configuration Release
+```
+
+Outputs:
 
 ```
 src/managed/SwitchSMAPI/bin/Release/netstandard2.0/
-├── SwitchSMAPI.dll          Core engine
+    SwitchSMAPI.dll, SwitchSMAPI.xml, 0Harmony.dll, Newtonsoft.Json.dll, Microsoft.CSharp.dll
 
 src/compat/StardewModdingAPI/bin/Release/netstandard2.0/
-└── StardewModdingAPI.dll    PC-mod compat shim
+    StardewModdingAPI.dll, SMAPI.Toolkit.CoreInterfaces.dll, ...
 ```
 
-Both DLLs must be deployed to `atmosphere/contents/0100E65002BB8000/romfs/SMAPI/` on the SD card. The packaging script handles this automatically.
+Projects in the solution:
 
-### NuGet dependencies
+| Project | Output |
+|---|---|
+| `SwitchSMAPI` | `SwitchSMAPI.dll` — core engine |
+| `SMAPI.Toolkit.CoreInterfaces` | `SMAPI.Toolkit.CoreInterfaces.dll` — upstream SMAPI 4.5.2 interfaces |
+| `StardewModdingAPI` | `StardewModdingAPI.dll` — SMAPI 4.5.2 compat shim |
 
-Required packages (restored automatically by `dotnet build`):
+The upstream SMAPI 4.5.2 source snapshot lives in `upstream/SMAPI/` and is
+compiled directly via links in the csproj files (no separate upstream build).
 
-| Package | Version | Purpose |
-|---|---|---|
-| `Lib.Harmony` | 2.3.x | Runtime method patching |
-| `Newtonsoft.Json` | 13.x | Manifest and data JSON |
-| `Microsoft.CSharp` | 4.7.x | Dynamic keyword support |
+### 3. Build the native bootstrap
 
-## Assembling the SD card payload
+```bash
+cd src/native && make          # or the Docker command above
+```
 
-After both components are built, run the packaging script:
+Produces `src/native/output/SwitchSMAPI_Bootstrap.nso` (plus `.elf` and `.map`).
+
+### 4. Assemble the SD-card package
 
 ```bash
 python3 tools/package_mod.py --version 1.0.0
 ```
 
-This creates `dist/SwitchSMAPI-1.0.0.zip` ready to merge onto an SD card.  The script:
+Creates `dist/SwitchSMAPI-1.0.0.zip` containing:
 
-1. Copies `SwitchSMAPI_Bootstrap.nso` → `atmosphere/contents/0100E65002BB8000/exefs/subsdk9`
-2. Copies managed assemblies → `atmosphere/contents/0100E65002BB8000/romfs/SMAPI/`
-3. Copies the modified `main.npdm` granting SD card and filesystem permissions
-4. Generates version metadata at `atmosphere/contents/0100E65002BB8000/romfs/SMAPI/version.json`
+- `atmosphere/contents/<title-id>/exefs/subsdk9` for Global and Japan
+- `SMAPI/` — managed assemblies, `Mods/README.txt`, `version.json`
+- `sdk/` — assemblies for mod authors
 
-## Generating IPS patches (optional)
-
-IPS patches let you hook into specific game binary versions without replacing the full ExeFS.  The patch generator performs signature scanning against a provided game dump:
+No `main.npdm` is bundled by default (an invalid one breaks game launch). To
+grant the game process SD-card access, generate one from your own legal dump:
 
 ```bash
-python3 tools/generate_patch.py \
-    --nso /path/to/stardew_main.nso \
-    --version 1.6.8 \
-    --output atmosphere/exefs_patches/0100E65002BB8000/
+python3 tools/generate_npdm.py \
+    --input /path/to/your/dump/main.npdm \
+    --title-id 0100E65002BB8000 \
+    --output patched-global-main.npdm
+
+python3 tools/package_mod.py --version 1.0.0 \
+    --npdm patched-global-main.npdm --npdm-title-id 0100E65002BB8000
 ```
 
-The script outputs a `.ips` file compatible with Atmosphere's IPS patcher.
+## Installing to an SD card
 
-> **Note:** You must legally own a copy of Stardew Valley and dump the NSO yourself. Game binaries are not distributed with Switch-SMAPI.
+```bash
+python3 tools/install.py --sd /Volumes/NO_NAME --zip dist/SwitchSMAPI-1.0.0.zip
+# or from a local build:
+python3 tools/install.py --sd /media/user/NO_NAME
+```
+
+On Windows use `py tools\install.py --sd E:\ --zip dist\SwitchSMAPI-1.0.0.zip`.
+
+## IPS patches (optional / experimental)
+
+`tools/generate_patch.py` can create an Atmosphere IPS patch for a specific NSO
+build ID, but its signatures are heuristic and the optional absolute address
+requires disabling ASLR. The default bootstrap uses the `subsdk9` module and
+does not need an IPS patch.
 
 ## CI / automated builds
 
-A GitHub Actions workflow is provided in `.github/workflows/build.yml`. It:
+`.github/workflows/build.yml` builds the native NSO in
+`devkitpro/devkita64:latest`, fetches reference assemblies, builds the managed
+solution, and packages/uploads the release ZIP on `v*` tags.
 
-1. Sets up the devkitPro Docker image for the native build
-2. Runs `dotnet build` for the managed build
-3. Packages both outputs and uploads as a workflow artefact
+## Known limitations
 
-## Flashing to hardware
-
-After building and packaging:
-
-```bash
-# Mount your SD card, then:
-python3 tools/install.py --sd /Volumes/NO_NAME   # macOS example
-# or
-python3 tools/install.py --sd /media/user/NO_NAME  # Linux example
-```
-
-The installer merges the `atmosphere/` tree onto the SD card and verifies the file layout.
+See [docs/AUDIT.md](docs/AUDIT.md): Stardew Valley 1.6.15.13 on Switch is
+BRUTE-compiled native C++ without Mono, so the managed loader cannot execute on
+that version; the package remains safe to boot.

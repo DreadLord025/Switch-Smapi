@@ -21,6 +21,9 @@ endif
 
 include $(DEVKITPRO)/libnx/switch_rules
 
+# Tools from the devkitPro package (switch_rules does not define ELF2NSO).
+ELF2NSO     ?= $(DEVKITPRO)/tools/bin/elf2nso
+
 #---------------------------------------------------------------------------------
 # Target configuration
 #---------------------------------------------------------------------------------
@@ -31,7 +34,7 @@ SOURCES     := source
 INCLUDES    := include
 OUTPUT      := output
 
-ARCH        := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft
+ARCH        := -march=armv8-a+crc+crypto -mtune=cortex-a57 -mtp=soft -fPIE
 
 #---------------------------------------------------------------------------------
 # Source collection — must precede INCLUDE/CFLAGS because := evaluates immediately

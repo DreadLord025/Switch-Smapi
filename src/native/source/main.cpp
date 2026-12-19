@@ -94,7 +94,10 @@ static void smapi_dtor(void) {
     LOG_I(TAG, "Game exiting — cleaning up Switch-SMAPI");
     hook_remove_all();
     logger_close();
-    if (s_sdmc_mounted) fsdevUnmountAll();
+    if (s_sdmc_mounted) {
+        fsdevUnmountDevice("sdmc");
+        s_sdmc_mounted = false;
+    }
 }
 
 // ─── nninitStartup override (optional second injection point) ─────────────────

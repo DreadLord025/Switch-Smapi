@@ -38,16 +38,26 @@ namespace SwitchSMAPI.Framework.Patching {
                 return;
             }
 
-            PatchUpdate();
-            PatchDraw();
-            PatchNewDay();
-            PatchSave();
-            PatchLoadSave();
-            PatchExitToTitle();
-            PatchActiveMenuChanged();
-            PatchTimePassed();
+            // Each patch group is isolated: one missing method or Harmony failure
+            // must not prevent the remaining patches from being applied.
+            RunPatch("Update", PatchUpdate);
+            RunPatch("Draw", PatchDraw);
+            RunPatch("NewDay", PatchNewDay);
+            RunPatch("Save", PatchSave);
+            RunPatch("LoadSave", PatchLoadSave);
+            RunPatch("ExitToTitle", PatchExitToTitle);
+            RunPatch("ActiveMenuChanged", PatchActiveMenuChanged);
+            RunPatch("TimePassed", PatchTimePassed);
 
             monitor.Log("Applied all SMAPI Harmony patches", LogLevel.Debug);
+        }
+
+        private static void RunPatch(string name, Action patch) {
+            try {
+                patch();
+            } catch (Exception ex) {
+                s_monitor?.Log($"Failed to apply '{name}' patch: {ex.Message}", LogLevel.Warn);
+            }
         }
 
         // ── Game1.Update() ────────────────────────────────────────────────────
@@ -78,8 +88,8 @@ namespace SwitchSMAPI.Framework.Patching {
 
         private static void Game1_Update_Postfix() {
             try {
-                s_events?.RaiseUpdateTicked(s_ticks);
                 ++s_ticks;
+                s_events?.RaiseUpdateTicked(s_ticks);
             } catch (Exception ex) {
                 s_monitor?.Log($"Error in UpdateTicked: {ex}", LogLevel.Error);
             }
@@ -99,8 +109,15 @@ namespace SwitchSMAPI.Framework.Patching {
                 postfix: new HarmonyMethod(typeof(GamePatcher), nameof(Game1_Draw_Postfix)));
         }
 
-        private static void Game1_Draw_Prefix()  => s_events?.RaiseRendering();
-        private static void Game1_Draw_Postfix() => s_events?.RaiseRendered();
+        private static void Game1_Draw_Prefix() {
+            try { s_events?.RaiseRendering(); }
+            catch (Exception ex) { s_monitor?.Log($"Error in Rendering: {ex}", LogLevel.Error); }
+        }
+
+        private static void Game1_Draw_Postfix() {
+            try { s_events?.RaiseRendered(); }
+            catch (Exception ex) { s_monitor?.Log($"Error in Rendered: {ex}", LogLevel.Error); }
+        }
 
         // ── Game1.newDayAfterFade() ───────────────────────────────────────────
 
@@ -158,9 +175,16 @@ namespace SwitchSMAPI.Framework.Patching {
         // ── Game1.exitActiveMenu() / activeClickableMenu setter ───────────────
 
         private static void PatchActiveMenuChanged() {
-            // Hook the setter for Game1.activeClickableMenu via Harmony Transpiler
-            // is complex — use the property setter wrapper approach instead.
-            // This is a simplified version; full implementation would use a Transpiler.
+            // Game1.activeClickableMenu may be a property (setter) or a field depending
+            // on the game version; try the property setter first, then the legacy name.
+            var prop = s_game1!.GetProperty("activeClickableMenu",
+                BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+            var setter = prop?.GetSetMethod(true);
+            if (setter != null) {
+                s_harmony!.Patch(setter,
+                    prefix: new HarmonyMethod(typeof(GamePatcher), nameof(Game1_MenuChanged_Prefix)));
+                return;
+            }
             TryPatch(s_game1!, "set_activeClickableMenu",
                 prefix: nameof(Game1_MenuChanged_Prefix));
         }
@@ -217,17 +241,30 @@ namespace SwitchSMAPI.Framework.Patching {
                 return;
             }
 
-            HarmonyMethod? pre  = prefix  != null ? new HarmonyMethod(typeof(GamePatcher), prefix)  : null;
-            HarmonyMethod? post = postfix != null ? new HarmonyMethod(typeof(GamePatcher), postfix) : null;
-            s_harmony!.Patch(method, prefix: pre, postfix: post);
+            try {
+                HarmonyMethod? pre  = prefix  != null ? new HarmonyMethod(typeof(GamePatcher), prefix)  : null;
+                HarmonyMethod? post = postfix != null ? new HarmonyMethod(typeof(GamePatcher), postfix) : null;
+                s_harmony!.Patch(method, prefix: pre, postfix: post);
+            } catch (Exception ex) {
+                s_monitor?.Log($"Harmony patch failed for '{type.Name}.{methodName}': {ex.Message}", LogLevel.Warn);
+            }
         }
+
+        private static Type? s_game1Type;
+        private static System.Reflection.FieldInfo? s_timeOfDayField;
+        private static bool s_timeLookupDone;
 
         private static int GetGameTime() {
             try {
-                var t = Type.GetType("StardewValley.Game1, Stardew Valley");
-                var f = t?.GetField("timeOfDay",
-                    BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
-                return (int)(f?.GetValue(null) ?? 0);
+                if (!s_timeLookupDone) {
+                    s_timeLookupDone = true;
+                    s_game1Type = Type.GetType("StardewValley.Game1, Stardew Valley");
+                    s_timeOfDayField = s_game1Type?.GetField("timeOfDay",
+                        BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic);
+                }
+                if (s_timeOfDayField == null) return 0;
+                object? value = s_timeOfDayField.GetValue(null);
+                return value is int time ? time : 0;
             } catch { return 0; }
         }
     }

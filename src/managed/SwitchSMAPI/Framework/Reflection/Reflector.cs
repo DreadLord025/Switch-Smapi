@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 
@@ -25,10 +26,46 @@ namespace SwitchSMAPI.Framework.Reflection {
         public IPrivateField<TValue> GetField<TValue>(Type type, string name, bool required = true)
             => GetField<TValue>(type, name, required, null);
 
+        private static FieldInfo? FindField(Type type, string name) {
+            for (Type? current = type; current != null; current = current.BaseType) {
+                FieldInfo? field = current.GetField(name, ALL | BindingFlags.DeclaredOnly);
+                if (field != null) return field;
+            }
+            return null;
+        }
+
+        private static PropertyInfo? FindProperty(Type type, string name) {
+            for (Type? current = type; current != null; current = current.BaseType) {
+                try {
+                    PropertyInfo? property = current.GetProperty(name, ALL | BindingFlags.DeclaredOnly);
+                    if (property != null) return property;
+                } catch (AmbiguousMatchException) {
+                    PropertyInfo[] matches = current.GetProperties(ALL | BindingFlags.DeclaredOnly)
+                        .Where(p => p.Name == name).ToArray();
+                    if (matches.Length > 0) return matches[0];
+                }
+            }
+            return null;
+        }
+
+        private static MethodInfo? FindMethod(Type type, string name) {
+            for (Type? current = type; current != null; current = current.BaseType) {
+                try {
+                    MethodInfo? method = current.GetMethod(name, ALL | BindingFlags.DeclaredOnly);
+                    if (method != null) return method;
+                } catch (AmbiguousMatchException) {
+                    MethodInfo[] matches = current.GetMethods(ALL | BindingFlags.DeclaredOnly)
+                        .Where(m => m.Name == name).ToArray();
+                    if (matches.Length > 0) return matches[0];
+                }
+            }
+            return null;
+        }
+
         private IPrivateField<TValue> GetField<TValue>(Type type, string name, bool required, object? target) {
             var key = (type, name, false);
             if (!_fields.TryGetValue(key, out FieldInfo? fi)) {
-                fi = type.GetField(name, ALL);
+                fi = FindField(type, name);
                 _fields[key] = fi;
             }
             if (fi == null && required)
@@ -49,7 +86,7 @@ namespace SwitchSMAPI.Framework.Reflection {
         private IPrivateProperty<TValue> GetProperty<TValue>(Type type, string name, bool required, object? target) {
             var key = (type, name, true);
             if (!_props.TryGetValue(key, out PropertyInfo? pi)) {
-                pi = type.GetProperty(name, ALL);
+                pi = FindProperty(type, name);
                 _props[key] = pi;
             }
             if (pi == null && required)
@@ -70,7 +107,7 @@ namespace SwitchSMAPI.Framework.Reflection {
         private IPrivateMethod GetMethod(Type type, string name, bool required, object? target) {
             var key = (type, name, false);
             if (!_methods.TryGetValue(key, out MethodInfo? mi)) {
-                mi = type.GetMethod(name, ALL);
+                mi = FindMethod(type, name);
                 _methods[key] = mi;
             }
             if (mi == null && required)

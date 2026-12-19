@@ -1,5 +1,13 @@
 # Switch-SMAPI Architecture
 
+> **Note (2026-12-19):** This document describes the original Mono-hook design.
+> Stardew Valley 1.6.15.13 on Switch is compiled to native C++ by Sickhead's
+> BRUTE and has no Mono runtime, so the managed portion cannot load on that
+> build. See [AUDIT.md](AUDIT.md) for the verified technical details and the
+> fixes made to the native hook engine, packaging and SMAPI 4.5.2 compat layer.
+> Managed assemblies and logs now live under `sdmc:/SMAPI/` (see below); the
+> `atmosphere/.../romfs/SMAPI/` path mentioned in older text is not used.
+
 ## High-level injection pipeline
 
 ```
@@ -169,7 +177,7 @@ The Harmony version shipped with Switch-SMAPI is patched to use `MonoMod.Runtime
 | Mods directory | `sdmc:/SMAPI/Mods/` |
 | Log files | `sdmc:/SMAPI/logs/` |
 | Per-mod save data | `sdmc:/SMAPI/data/<UniqueID>/` |
-| Framework assemblies | via Atmosphere RomFS overlay |
+| Framework assemblies | `sdmc:/SMAPI/` (`SwitchSMAPI.dll`, `StardewModdingAPI.dll`, `SMAPI.Toolkit.CoreInterfaces.dll`, `0Harmony.dll`, `Newtonsoft.Json.dll`, `Microsoft.CSharp.dll`) |
 | IPS patches | `sdmc:/atmosphere/exefs_patches/0100E65002BB8000/` |
 
 ## Security model

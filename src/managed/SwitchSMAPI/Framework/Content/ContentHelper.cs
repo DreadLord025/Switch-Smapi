@@ -59,12 +59,36 @@ namespace SwitchSMAPI.Framework.Content {
             if (!File.Exists(fullPath))
                 throw new FileNotFoundException($"Asset file not found: {fullPath}");
 
-            // JSON / plain text fallback
+            if (typeof(T) == typeof(string))
+                return (T)(object)File.ReadAllText(fullPath);
+            if (typeof(T) == typeof(byte[]))
+                return (T)(object)File.ReadAllBytes(fullPath);
+
+            // JSON fallback
             string text = File.ReadAllText(fullPath);
             var result  = JsonConvert.DeserializeObject<T>(text);
             if (result == null)
                 throw new InvalidOperationException($"Failed to deserialise asset: {fullPath}");
             return result;
+        }
+
+        private static readonly Dictionary<Type, MethodInfo> s_contentLoadMethods = new Dictionary<Type, MethodInfo>();
+        private static MethodInfo? s_contentLoadDefinition;
+        private static readonly object s_contentCacheLock = new object();
+
+        private static MethodInfo? ResolveContentLoadDefinition(Type contentManagerType) {
+            lock (s_contentCacheLock) {
+                if (s_contentLoadDefinition != null) return s_contentLoadDefinition;
+                foreach (MethodInfo method in contentManagerType.GetMethods(BindingFlags.Instance | BindingFlags.Public)) {
+                    if (!method.IsGenericMethodDefinition || method.Name != "Load") continue;
+                    ParameterInfo[] parameters = method.GetParameters();
+                    if (parameters.Length == 1 && parameters[0].ParameterType == typeof(string)) {
+                        s_contentLoadDefinition = method;
+                        break;
+                    }
+                }
+                return s_contentLoadDefinition;
+            }
         }
 
         private T LoadFromGame<T>(string assetName) {
@@ -84,12 +108,21 @@ namespace SwitchSMAPI.Framework.Content {
                 if (contentManager == null)
                     throw new InvalidOperationException("Game1.content is null");
 
-                var loadMethod = contentManager.GetType().GetMethod("Load")
-                    ?? throw new InvalidOperationException("ContentManager.Load not found");
-
-                var generic = loadMethod.MakeGenericMethod(typeof(T));
+                MethodInfo? generic;
+                lock (s_contentCacheLock) {
+                    if (!s_contentLoadMethods.TryGetValue(typeof(T), out generic)) {
+                        MethodInfo? definition = ResolveContentLoadDefinition(contentManager.GetType());
+                        if (definition == null)
+                            throw new InvalidOperationException("ContentManager.Load<T>(string) not found");
+                        generic = definition.MakeGenericMethod(typeof(T));
+                        s_contentLoadMethods[typeof(T)] = generic;
+                    }
+                }
                 return (T)generic.Invoke(contentManager, new object[] { assetName })!;
-            } catch (Exception ex) {
+            } catch (System.Reflection.TargetInvocationException ex) {
+                Exception inner = ex.InnerException ?? ex;
+                throw new InvalidOperationException($"Failed to load game asset '{assetName}': {inner.Message}", inner);
+            } catch (Exception ex) when (ex is not InvalidOperationException || !ex.Message.StartsWith("Failed to load game asset")) {
                 throw new InvalidOperationException($"Failed to load game asset '{assetName}': {ex.Message}", ex);
             }
         }
@@ -109,19 +142,26 @@ namespace SwitchSMAPI.Framework.Content {
 
         // ── Global interceptors called by a Harmony patch on ContentManager.Load ──
 
+        private static MethodInfo? s_canEditGeneric;
+        private static MethodInfo? s_editGeneric;
+
         public static bool TryEditAsset(IAssetData data) {
+            if (s_editors.Count == 0) return false;
             bool edited = false;
-            foreach (var (editor, _) in s_editors) {
+            Type editorInterface = typeof(IAssetEditor);
+            if (s_canEditGeneric == null) {
+                s_canEditGeneric = editorInterface.GetMethod(nameof(IAssetEditor.CanEdit))!;
+                s_editGeneric    = editorInterface.GetMethod(nameof(IAssetEditor.Edit))!;
+            }
+            var canEdit = s_canEditGeneric.MakeGenericMethod(data.DataType);
+            var edit    = s_editGeneric.MakeGenericMethod(data.DataType);
+
+            // Iterate over a copy so editors can register/unregister safely.
+            var snapshot = s_editors.ToArray();
+            foreach (var (editor, _) in snapshot) {
                 try {
-                    var canEdit = typeof(IAssetEditor)
-                        .GetMethod(nameof(IAssetEditor.CanEdit))!
-                        .MakeGenericMethod(data.DataType)
-                        .Invoke(editor, new object[] { data });
-                    if (canEdit is true) {
-                        typeof(IAssetEditor)
-                            .GetMethod(nameof(IAssetEditor.Edit))!
-                            .MakeGenericMethod(data.DataType)
-                            .Invoke(editor, new object[] { data });
+                    if (canEdit.Invoke(editor, new object[] { data }) is true) {
+                        edit.Invoke(editor, new object[] { data });
                         edited = true;
                     }
                 } catch { /* individual editor errors must not break loading */ }
@@ -145,8 +185,21 @@ namespace SwitchSMAPI.Framework.Content {
                 return true;
             }
             public void Clear()                => _backing.RemoveAll(x => x.modId == _modId);
-            public bool Contains(T item)       => _backing.Exists(x => Equals(x.item, item) && x.modId == _modId);
-            public int  Count                  => _backing.FindAll(x => x.modId == _modId).Count;
+            public bool Contains(T item) {
+                for (int i = 0; i < _backing.Count; ++i) {
+                    if (_backing[i].modId == _modId && Equals(_backing[i].item, item))
+                        return true;
+                }
+                return false;
+            }
+            public int Count {
+                get {
+                    int count = 0;
+                    for (int i = 0; i < _backing.Count; ++i)
+                        if (_backing[i].modId == _modId) ++count;
+                    return count;
+                }
+            }
             public bool IsReadOnly             => false;
             public T    this[int i]            { get => throw new NotSupportedException(); set => throw new NotSupportedException(); }
             public int  IndexOf(T item)        => throw new NotSupportedException();

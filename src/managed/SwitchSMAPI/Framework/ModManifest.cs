@@ -58,8 +58,13 @@ namespace SwitchSMAPI.Framework {
             if (!string.IsNullOrWhiteSpace(MinimumApiVersionString))
                 MinimumApiVersion = SemanticVersion.Parse(MinimumApiVersionString);
 
-            Dependencies = DependenciesRaw as IManifestDependency[]
-                        ?? Array.Empty<IManifestDependency>();
+            if (DependenciesRaw != null) {
+                foreach (var dependency in DependenciesRaw)
+                    dependency?.Resolve();
+                Dependencies = DependenciesRaw;
+            } else {
+                Dependencies = Array.Empty<IManifestDependency>();
+            }
         }
 
         // ── Factory ───────────────────────────────────────────────────────────

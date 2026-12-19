@@ -12,9 +12,9 @@
 // ─── MOD0 header (Switch NSO internal structure) ──────────────────────────────
 //
 // Every NSO loaded by Horizon has a MOD0 header at the offset stored in a
-// little-endian s32 at image base + 4.  Magic is "MOD0" (0x304F444D).
+// little-endian s32 at image base + 4.  Magic is "MOD0" (0x30444F4D).
 
-#define MOD0_MAGIC 0x304F444Du
+#define MOD0_MAGIC 0x30444F4Du
 
 typedef struct SMAPI_PACKED {
     u32 magic;
@@ -28,59 +28,76 @@ typedef struct SMAPI_PACKED {
 
 // ─── Module enumeration ───────────────────────────────────────────────────────
 
-static bool probe_module_base(uptr addr, ModuleInfo* out) {
+static bool validate_mod0(uptr base, uptr* out_mod0) {
+    s32 mod0_rel = 0;
+    memcpy(&mod0_rel, reinterpret_cast<const void*>(base + 4), sizeof(mod0_rel));
+
+    // Reject nonsensical offsets before touching the target address.
+    if (mod0_rel < 0x100 || mod0_rel > 0x10000000)
+        return false;
+
+    uptr mod0_addr = base + static_cast<uptr>(mod0_rel);
+
     MemoryInfo minfo;
-    u32        page_info;
-    Result rc = svcQueryMemory(&minfo, &page_info, addr);
-    if (R_FAILED(rc)) return false;
-
-    if (!(minfo.perm & Perm_X)) return false;
-    if (minfo.type != MemType_CodeStatic &&
-        minfo.type != MemType_CodeMutable) return false;
-
-    uptr base = (uptr)minfo.addr;
-    if (minfo.size < 8u) return false;
-
-    s32 mod0_rel;
-    memcpy(&mod0_rel, (const void*)(base + 4), sizeof(mod0_rel));
-    uptr mod0_addr = base + (uptr)(s64)mod0_rel;
-
-    if (mod0_addr < base || mod0_addr + sizeof(Mod0Header) > base + minfo.size)
+    u32 page_info;
+    if (R_FAILED(svcQueryMemory(&minfo, &page_info, mod0_addr)))
+        return false;
+    if (minfo.type == MemType_Unmapped || !(minfo.perm & Perm_R))
+        return false;
+    if (minfo.size < sizeof(Mod0Header))
+        return false;
+    if (mod0_addr + sizeof(Mod0Header) > minfo.addr + minfo.size)
         return false;
 
     Mod0Header mod0;
-    memcpy(&mod0, (const void*)mod0_addr, sizeof(mod0));
-    if (mod0.magic != MOD0_MAGIC) return false;
+    memcpy(&mod0, reinterpret_cast<const void*>(mod0_addr), sizeof(mod0));
+    if (mod0.magic != MOD0_MAGIC)
+        return false;
 
-    out->base        = base;
-    out->text_size   = (size_t)minfo.size;
-    out->rodata_size = 0;
-    out->data_size   = 0;
-    snprintf(out->name, sizeof(out->name), "module@%016llX", (unsigned long long)base);
+    *out_mod0 = mod0_addr;
     return true;
 }
 
 int elf_enumerate_modules(ModuleInfo out[MODULE_MAX]) {
     int  count = 0;
     uptr addr  = 0;
+    u32  iterations = 0;
 
-    while (count < (int)MODULE_MAX) {
+    while (count < static_cast<int>(MODULE_MAX) && iterations++ < 4096) {
         MemoryInfo minfo;
         u32        page_info;
         Result rc = svcQueryMemory(&minfo, &page_info, addr);
         if (R_FAILED(rc)) break;
         if (minfo.size == 0) break;
 
-        if (minfo.perm & Perm_X) {
-            ModuleInfo mi = {};
-            if (probe_module_base((uptr)minfo.addr, &mi)) {
-                out[count++] = mi;
-                LOG_D(TAG, "Module: base=0x%016llX size=0x%llX",
-                    (unsigned long long)mi.base, (unsigned long long)mi.text_size);
+        // Text region of a loaded NSO: executable, not writable, CodeStatic.
+        if (minfo.type == MemType_CodeStatic &&
+            (minfo.perm & Perm_X) && !(minfo.perm & Perm_W))
+        {
+            uptr base   = static_cast<uptr>(minfo.addr);
+            uptr mod0   = 0;
+            if (validate_mod0(base, &mod0)) {
+                // Avoid duplicate entries if a module's text has multiple RX regions.
+                bool duplicate = false;
+                for (int i = 0; i < count; ++i) {
+                    if (out[i].base == base) { duplicate = true; break; }
+                }
+                if (!duplicate) {
+                    ModuleInfo mi = {};
+                    mi.base        = base;
+                    mi.text_size   = minfo.size;
+                    snprintf(mi.name, sizeof(mi.name), "module@%016llX",
+                             static_cast<unsigned long long>(base));
+                    out[count++] = mi;
+                    LOG_D(TAG, "Module: base=0x%016llX size=0x%llX mod0=0x%016llX",
+                          static_cast<unsigned long long>(mi.base),
+                          static_cast<unsigned long long>(mi.text_size),
+                          static_cast<unsigned long long>(mod0));
+                }
             }
         }
 
-        uptr next = (uptr)minfo.addr + (uptr)minfo.size;
+        uptr next = static_cast<uptr>(minfo.addr) + static_cast<uptr>(minfo.size);
         if (next <= addr) break;  // overflow or zero-size
         addr = next;
     }
@@ -90,6 +107,7 @@ int elf_enumerate_modules(ModuleInfo out[MODULE_MAX]) {
 }
 
 uptr elf_find_module(const char* substr) {
+    if (!substr) return 0;
     ModuleInfo modules[MODULE_MAX];
     int count = elf_enumerate_modules(modules);
     for (int i = 0; i < count; ++i) {
@@ -106,20 +124,20 @@ bool elf_read_mod0(uptr base,
                    uptr* out_bss_start,
                    uptr* out_bss_end)
 {
-    s32 mod0_rel;
-    memcpy(&mod0_rel, (const void*)(base + 4), sizeof(mod0_rel));
-    uptr mod0_addr = base + (uptr)(s64)mod0_rel;
+    s32 mod0_rel = 0;
+    memcpy(&mod0_rel, reinterpret_cast<const void*>(base + 4), sizeof(mod0_rel));
+    uptr mod0_addr = base + static_cast<uptr>(mod0_rel);
 
     Mod0Header mod0;
-    memcpy(&mod0, (const void*)mod0_addr, sizeof(mod0));
+    memcpy(&mod0, reinterpret_cast<const void*>(mod0_addr), sizeof(mod0));
     if (mod0.magic != MOD0_MAGIC) return false;
 
     if (out_dynamic_offset)
-        *out_dynamic_offset = mod0_addr + (uptr)(s64)mod0.dynamic_offset;
+        *out_dynamic_offset = mod0_addr + static_cast<s64>(mod0.dynamic_offset);
     if (out_bss_start)
-        *out_bss_start = mod0_addr + (uptr)(s64)mod0.bss_start_offset;
+        *out_bss_start = mod0_addr + static_cast<s64>(mod0.bss_start_offset);
     if (out_bss_end)
-        *out_bss_end = mod0_addr + (uptr)(s64)mod0.bss_end_offset;
+        *out_bss_end = mod0_addr + static_cast<s64>(mod0.bss_end_offset);
 
     return true;
 }
@@ -127,9 +145,13 @@ bool elf_read_mod0(uptr base,
 // ─── Export lookup ────────────────────────────────────────────────────────────
 
 uptr elf_get_export(uptr base, const char* name) {
+    if (!base || !name || !*name)
+        return 0;
+
     uptr dyn_addr = 0;
     if (!elf_read_mod0(base, &dyn_addr, nullptr, nullptr)) {
-        LOG_W(TAG, "elf_get_export: no MOD0 at 0x%016llX", (unsigned long long)base);
+        LOG_W(TAG, "elf_get_export: no MOD0 at 0x%016llX",
+              static_cast<unsigned long long>(base));
         return 0;
     }
 
@@ -138,10 +160,10 @@ uptr elf_get_export(uptr base, const char* name) {
     uptr hash     = 0;
     uptr gnu_hash = 0;
 
-    const SmapiDynEntry* dyn = (const SmapiDynEntry*)dyn_addr;
+    const SmapiDynEntry* dyn = reinterpret_cast<const SmapiDynEntry*>(dyn_addr);
     for (int i = 0; dyn[i].d_tag != SMAPI_DT_NULL && i < 256; ++i) {
-        uptr val = (uptr)dyn[i].d_ptr;
-        switch ((int)dyn[i].d_tag) {
+        uptr val = static_cast<uptr>(dyn[i].d_ptr);
+        switch (static_cast<int>(dyn[i].d_tag)) {
             case SMAPI_DT_SYMTAB:   symtab   = base + val; break;
             case SMAPI_DT_STRTAB:   strtab   = base + val; break;
             case SMAPI_DT_HASH:     hash     = base + val; break;
@@ -151,50 +173,61 @@ uptr elf_get_export(uptr base, const char* name) {
     }
 
     if (!symtab || !strtab) {
-        LOG_W(TAG, "elf_get_export: missing symtab/strtab in 0x%016llX",
-              (unsigned long long)base);
+        LOG_D(TAG, "elf_get_export: missing symtab/strtab in 0x%016llX",
+              static_cast<unsigned long long>(base));
         return 0;
     }
 
     // ── SYSV hash table ────────────────────────────────────────────────────
     if (hash) {
-        const SmapiElfWord* htab   = (const SmapiElfWord*)hash;
+        const SmapiElfWord* htab   = reinterpret_cast<const SmapiElfWord*>(hash);
         SmapiElfWord nbucket       = htab[0];
         SmapiElfWord nchain        = htab[1];
-        const SmapiElfWord* bucket = htab + 2;
-        const SmapiElfWord* chain  = bucket + nbucket;
+        if (nbucket > 0 && nchain > 0) {
+            const SmapiElfWord* bucket = htab + 2;
+            const SmapiElfWord* chain  = bucket + nbucket;
 
-        unsigned long h = 0, g;
-        for (const char* c = name; *c; ++c) {
-            h = (h << 4) + (unsigned char)*c;
-            if ((g = h & 0xF0000000uL)) h ^= g >> 24;
-            h &= ~g;
-        }
+            unsigned long h = 0;
+            for (const char* c = name; *c; ++c) {
+                h = (h << 4) + static_cast<unsigned char>(*c);
+                unsigned long g = h & 0xF0000000ul;
+                if (g) h ^= g >> 24;
+                h &= ~g;
+            }
 
-        SmapiElfWord idx = bucket[h % nbucket];
-        while (idx != SMAPI_STN_UNDEF && idx < nchain) {
-            const SmapiElfSym* sym = (const SmapiElfSym*)symtab + idx;
-            const char* sym_name   = (const char*)strtab + sym->st_name;
-            if (strcmp(sym_name, name) == 0 && sym->st_value != 0)
-                return base + (uptr)sym->st_value;
-            idx = chain[idx];
+            SmapiElfWord idx = bucket[h % nbucket];
+            for (SmapiElfWord guard = 0;
+                 idx != SMAPI_STN_UNDEF && idx < nchain && guard < nchain;
+                 ++guard)
+            {
+                const SmapiElfSym* sym = reinterpret_cast<const SmapiElfSym*>(symtab) + idx;
+                if (sym->st_name < 0x01000000u) {
+                    const char* sym_name = reinterpret_cast<const char*>(strtab) + sym->st_name;
+                    if (strcmp(sym_name, name) == 0 && sym->st_value != 0)
+                        return base + static_cast<uptr>(sym->st_value);
+                }
+                idx = chain[idx];
+            }
         }
     }
 
     // ── GNU hash table ─────────────────────────────────────────────────────
     if (gnu_hash) {
-        const u32* gh      = (const u32*)gnu_hash;
+        const u32* gh      = reinterpret_cast<const u32*>(gnu_hash);
         u32 nbuckets       = gh[0];
         u32 symoffset      = gh[1];
         u32 bloom_size     = gh[2];
         u32 bloom_shift    = gh[3];
-        const u64* bloom   = (const u64*)(gh + 4);
-        const u32* bkt     = (const u32*)(bloom + bloom_size);
+        if (nbuckets == 0 || bloom_size == 0)
+            goto done;
+
+        const u64* bloom   = reinterpret_cast<const u64*>(gh + 4);
+        const u32* bkt     = reinterpret_cast<const u32*>(bloom + bloom_size);
         const u32* chn     = bkt + nbuckets;
 
         u32 h1 = 5381;
         for (const char* c = name; *c; ++c)
-            h1 = h1 * 33 + (unsigned char)*c;
+            h1 = h1 * 33 + static_cast<unsigned char>(*c);
         u32 h2 = h1 >> bloom_shift;
 
         u64 bword = bloom[(h1 / 64) % bloom_size];
@@ -204,18 +237,20 @@ uptr elf_get_export(uptr base, const char* name) {
         {
             u32 bidx = h1 % nbuckets;
             u32 sidx = bkt[bidx];
-            if (sidx == 0) goto done;
+            if (sidx < symoffset) goto done;
 
-            const u32*       hchain = chn + (sidx - symoffset);
-            const SmapiElfSym* sym  = (const SmapiElfSym*)symtab + sidx;
+            const u32*        hchain = chn + (sidx - symoffset);
+            const SmapiElfSym* sym   = reinterpret_cast<const SmapiElfSym*>(symtab) + sidx;
 
-            for (;;) {
-                const char* sym_name = (const char*)strtab + sym->st_name;
-                if (((*hchain) | 1u) == (h1 | 1u) &&
-                    strcmp(sym_name, name) == 0 &&
-                    sym->st_value != 0)
-                {
-                    return base + (uptr)sym->st_value;
+            for (u32 guard = 0; guard < 0x100000u; ++guard) {
+                if (sym->st_name < 0x01000000u) {
+                    const char* sym_name = reinterpret_cast<const char*>(strtab) + sym->st_name;
+                    if (((*hchain) | 1u) == (h1 | 1u) &&
+                        strcmp(sym_name, name) == 0 &&
+                        sym->st_value != 0)
+                    {
+                        return base + static_cast<uptr>(sym->st_value);
+                    }
                 }
                 if (*hchain & 1u) break;
                 ++hchain;
@@ -225,7 +260,8 @@ uptr elf_get_export(uptr base, const char* name) {
     }
 
 done:
-    LOG_D(TAG, "Export '%s' not found in 0x%016llX", name, (unsigned long long)base);
+    LOG_D(TAG, "Export '%s' not found in 0x%016llX", name,
+          static_cast<unsigned long long>(base));
     return 0;
 }
 
@@ -234,12 +270,17 @@ done:
 uptr elf_pattern_scan(uptr start, size_t size,
                       const u8* pattern, const u8* mask, size_t pat_len)
 {
-    if (!start || !size || !pattern || pat_len == 0) return 0;
+    if (!start || !size || !pattern || pat_len == 0 || pat_len > size)
+        return 0;
 
-    const u8* data = (const u8*)start;
-    for (size_t i = 0; i + pat_len <= size; ++i) {
+    const u8* data = reinterpret_cast<const u8*>(start);
+    const size_t limit = size - pat_len;
+    for (size_t i = 0; i <= limit; ++i) {
+        // Quick reject on the first byte unless it's a wildcard.
+        if ((!mask || mask[0] != 0xFF) && data[i] != pattern[0])
+            continue;
         bool match = true;
-        for (size_t j = 0; j < pat_len; ++j) {
+        for (size_t j = 1; j < pat_len; ++j) {
             if (mask && mask[j] == 0xFF) continue;
             if (data[i + j] != pattern[j]) { match = false; break; }
         }

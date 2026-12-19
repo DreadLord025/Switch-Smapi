@@ -230,6 +230,11 @@ def main() -> int:
         log.error("Failed to parse NSO: %s", e)
         return 1
 
+    # Safety: make sure the parse didn't overflow the file
+    if nso.text.file_offset + len(nso.text.data) > len(raw) and not nso.flags & NSO_FLAG_TEXT_COMPRESSED:
+        log.error("Text segment exceeds NSO file size")
+        return 1
+
     build_id_hex = nso.build_id.hex().upper()
     log.info("Build ID: %s", build_id_hex)
     log.info("Text segment: mem=0x%08X, size=0x%X", nso.text.mem_offset, nso.text.size)
@@ -273,12 +278,20 @@ def main() -> int:
     patches: list[tuple[int, bytes]] = []
 
     if bootstrap_addr is not None:
-        # Redirect mono_jit_init_version to our hook
-        jit_init_offset = found["mono_jit_init_version"] - nso.text.mem_offset
+        # IPS patches are applied to the *uncompressed NSO file image*, not to
+        # the in-memory address. The match address is inside the decompressed
+        # text segment, so translate it to the uncompressed text file offset
+        # first (nso.text.data is stored at uncompressed file offset
+        # nso.text.file_offset, which is normally 0).
+        text_offset = found["mono_jit_init_version"] - nso.text.mem_offset
+        if text_offset < 0 or text_offset + 16 > len(nso.text.data):
+            log.error("mono_jit_init_version match 0x%X is outside the text segment", text_offset)
+            return 1
+        jit_init_offset = nso.text.file_offset + text_offset
         trampoline = make_arm64_abs_branch(bootstrap_addr)
         patches.append((jit_init_offset, trampoline))
-        log.info("Patch: mono_jit_init_version at NSO offset 0x%X → 0x%016X",
-                  jit_init_offset, bootstrap_addr)
+        log.info("Patch: mono_jit_init_version at uncompressed NSO offset 0x%X -> 0x%016X",
+                 jit_init_offset, bootstrap_addr)
     else:
         log.info("Skipping code patch (no bootstrap address given).")
         log.info("The native bootstrap uses .init_array hooking instead — no IPS needed.")
@@ -287,8 +300,11 @@ def main() -> int:
     out_dir = Path(args.output)
     out_dir.mkdir(parents=True, exist_ok=True)
 
-    # Atmosphere IPS patches are named with the build ID
-    out_path = out_dir / f"{build_id_hex}.ips"
+    # IPS32 patches are indexed by the NSO section's file offset in the
+    # uncompressed NSO image (fixed below). The signature table is heuristic;
+    # always verify the match with a disassembler before shipping a patch.
+    # Atmosphere also accepts lowercase or uppercase build IDs.
+    out_path = out_dir / f"{build_id_hex.lower()}.ips"
 
     if patches:
         write_ips32(out_path, patches)

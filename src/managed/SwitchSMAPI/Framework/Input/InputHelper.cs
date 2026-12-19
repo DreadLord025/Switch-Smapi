@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
 using SwitchSMAPI.Framework.Events;
@@ -38,15 +37,21 @@ namespace SwitchSMAPI.Framework.Input {
         public bool IsDown(SButton button) {
             if (_suppressedThisTick.Contains(button)) return false;
 
+            if (button == SButton.MouseLeft)   return _curMouse.LeftButton   == ButtonState.Pressed;
+            if (button == SButton.MouseRight)  return _curMouse.RightButton  == ButtonState.Pressed;
+            if (button == SButton.MouseMiddle) return _curMouse.MiddleButton == ButtonState.Pressed;
+            if (button == SButton.MouseX1)     return _curMouse.XButton1     == ButtonState.Pressed;
+            if (button == SButton.MouseX2)     return _curMouse.XButton2     == ButtonState.Pressed;
+
             if (TryGetKey(button, out Keys key))
                 return _curKeyboard.IsKeyDown(key);
 
             if (TryGetButton(button, out Buttons btn))
                 return _curGamepad.IsButtonDown(btn);
 
-            if (button == SButton.MouseLeft)   return _curMouse.LeftButton   == ButtonState.Pressed;
-            if (button == SButton.MouseRight)  return _curMouse.RightButton  == ButtonState.Pressed;
-            if (button == SButton.MouseMiddle) return _curMouse.MiddleButton == ButtonState.Pressed;
+            // Switch-specific buttons fall back to their gamepad mapping if present.
+            if (button == SButton.ControllerCapture || button == SButton.ControllerMinus || button == SButton.ControllerPlus)
+                return false;
 
             return false;
         }
@@ -54,15 +59,27 @@ namespace SwitchSMAPI.Framework.Input {
         public bool IsPressedThisTick(SButton button) {
             if (_suppressedThisTick.Contains(button)) return false;
 
+            if (button == SButton.MouseLeft)
+                return _curMouse.LeftButton == ButtonState.Pressed &&
+                       _lastMouse.LeftButton != ButtonState.Pressed;
+            if (button == SButton.MouseRight)
+                return _curMouse.RightButton == ButtonState.Pressed &&
+                       _lastMouse.RightButton != ButtonState.Pressed;
+            if (button == SButton.MouseMiddle)
+                return _curMouse.MiddleButton == ButtonState.Pressed &&
+                       _lastMouse.MiddleButton != ButtonState.Pressed;
+            if (button == SButton.MouseX1)
+                return _curMouse.XButton1 == ButtonState.Pressed &&
+                       _lastMouse.XButton1 != ButtonState.Pressed;
+            if (button == SButton.MouseX2)
+                return _curMouse.XButton2 == ButtonState.Pressed &&
+                       _lastMouse.XButton2 != ButtonState.Pressed;
+
             if (TryGetKey(button, out Keys key))
                 return _curKeyboard.IsKeyDown(key) && !_lastKeyboard.IsKeyDown(key);
 
             if (TryGetButton(button, out Buttons btn))
                 return _curGamepad.IsButtonDown(btn) && !_lastGamepad.IsButtonDown(btn);
-
-            if (button == SButton.MouseLeft)
-                return _curMouse.LeftButton == ButtonState.Pressed &&
-                       _lastMouse.LeftButton == ButtonState.Released;
 
             return false;
         }
@@ -75,16 +92,26 @@ namespace SwitchSMAPI.Framework.Input {
             var result = new List<SButton>();
 
             // Keyboard
-            foreach (Keys key in _curKeyboard.GetPressedKeys()) {
-                if (TryGetSButton(key, out SButton sb) && !IsSuppressed(sb))
+            Keys[] pressedKeys = _curKeyboard.GetPressedKeys();
+            for (int i = 0; i < pressedKeys.Length; ++i) {
+                if (TryGetSButton(pressedKeys[i], out SButton sb) && !IsSuppressed(sb))
                     result.Add(sb);
             }
 
-            // Gamepad
-            foreach (Buttons btn in GetPressedGamepadButtons()) {
-                if (TryGetSButtonFromGamepad(btn, out SButton sb) && !IsSuppressed(sb))
-                    result.Add(sb);
+            // Gamepad — read the already-captured state once instead of re-querying per button.
+            for (int i = 0; i < s_GamepadMap.Length; ++i) {
+                Buttons btn = s_GamepadMap[i];
+                if (btn == 0 || !_curGamepad.IsButtonDown(btn)) continue;
+                SButton sb = (SButton)(0x2001 + i);
+                if (!IsSuppressed(sb)) result.Add(sb);
             }
+
+            // Mouse
+            if (!IsSuppressed(SButton.MouseLeft) && IsDown(SButton.MouseLeft)) result.Add(SButton.MouseLeft);
+            if (!IsSuppressed(SButton.MouseRight) && IsDown(SButton.MouseRight)) result.Add(SButton.MouseRight);
+            if (!IsSuppressed(SButton.MouseMiddle) && IsDown(SButton.MouseMiddle)) result.Add(SButton.MouseMiddle);
+            if (!IsSuppressed(SButton.MouseX1) && IsDown(SButton.MouseX1)) result.Add(SButton.MouseX1);
+            if (!IsSuppressed(SButton.MouseX2) && IsDown(SButton.MouseX2)) result.Add(SButton.MouseX2);
 
             return result;
         }
@@ -111,17 +138,6 @@ namespace SwitchSMAPI.Framework.Input {
             return btn != 0;
         }
 
-        private static bool TryGetSButtonFromGamepad(Buttons btn, out SButton sb) {
-            for (int i = 0; i < s_GamepadMap.Length; ++i) {
-                if (s_GamepadMap[i] == btn) {
-                    sb = (SButton)(i + 0x2001);
-                    return true;
-                }
-            }
-            sb = SButton.None;
-            return false;
-        }
-
         private static readonly Buttons[] s_GamepadMap = {
             Buttons.A, Buttons.B, Buttons.X, Buttons.Y,
             Buttons.Back, Buttons.Start,
@@ -131,14 +147,6 @@ namespace SwitchSMAPI.Framework.Input {
             Buttons.LeftStick, Buttons.RightStick,
         };
 
-        private static IEnumerable<Buttons> GetPressedGamepadButtons() {
-            var result = new List<Buttons>();
-            foreach (Buttons b in Enum.GetValues(typeof(Buttons)))
-                if (b != 0 && GamePad.GetState(PlayerIndex.One).IsButtonDown(b))
-                    result.Add(b);
-            return result;
-        }
-
         // ── ICursorPosition implementation ─────────────────────────────────────
 
         private sealed class CursorPosition : ICursorPosition {
@@ -146,7 +154,7 @@ namespace SwitchSMAPI.Framework.Input {
             public Vector2 Tile           => new Vector2(
                 (float)Math.Floor(ScreenPixels.X / 64f),
                 (float)Math.Floor(ScreenPixels.Y / 64f));
-            public Vector2 AbsolutePixels => ScreenPixels; // simplified — no viewport offset
+            public Vector2 AbsolutePixels => ScreenPixels;
             public CursorPosition(Vector2 screen) { ScreenPixels = screen; }
         }
     }

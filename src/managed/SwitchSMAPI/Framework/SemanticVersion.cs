@@ -82,8 +82,27 @@ namespace SwitchSMAPI.Framework {
             if (PrereleaseTag == null && other.PrereleaseTag != null) return 1;
             if (PrereleaseTag != null && other.PrereleaseTag == null) return -1;
             if (PrereleaseTag != null && other.PrereleaseTag != null)
-                return string.CompareOrdinal(PrereleaseTag, other.PrereleaseTag);
+                return ComparePrerelease(PrereleaseTag, other.PrereleaseTag);
             return 0;
+        }
+
+        // SemVer 2.0 prerelease precedence: dot-separated identifiers compared
+        // numerically when both are digits, otherwise ASCII order.
+        private static int ComparePrerelease(string left, string right) {
+            string[] a = left.Split('.');
+            string[] b = right.Split('.');
+            int count = Math.Min(a.Length, b.Length);
+            for (int i = 0; i < count; ++i) {
+                bool aNum = int.TryParse(a[i], out int an);
+                bool bNum = int.TryParse(b[i], out int bn);
+                int cmp;
+                if (aNum && bNum) cmp = an.CompareTo(bn);
+                else if (aNum) cmp = -1;
+                else if (bNum) cmp = 1;
+                else cmp = string.CompareOrdinal(a[i], b[i]);
+                if (cmp != 0) return cmp;
+            }
+            return a.Length.CompareTo(b.Length);
         }
 
         public override string ToString() {
@@ -96,7 +115,15 @@ namespace SwitchSMAPI.Framework {
         public override bool Equals(object? obj) =>
             obj is ISemanticVersion other && CompareTo(other) == 0;
 
-        public override int GetHashCode() =>
-            HashCode.Combine(MajorVersion, MinorVersion, PatchVersion, PrereleaseTag);
+        public override int GetHashCode() {
+            unchecked {
+                int hash = 17;
+                hash = hash * 31 + MajorVersion;
+                hash = hash * 31 + MinorVersion;
+                hash = hash * 31 + PatchVersion;
+                hash = hash * 31 + (PrereleaseTag != null ? StringComparer.Ordinal.GetHashCode(PrereleaseTag) : 0);
+                return hash;
+            }
+        }
     }
 }

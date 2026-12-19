@@ -2,44 +2,89 @@
 
   <PropertyGroup>
     <TargetFramework>netstandard2.0</TargetFramework>
-    <!-- MUST match the assembly name desktop SMAPI uses so Mono resolves it. -->
+    <!-- MUST match the assembly name desktop SMAPI uses so mods bind to our shim. -->
     <AssemblyName>StardewModdingAPI</AssemblyName>
     <RootNamespace>StardewModdingAPI</RootNamespace>
-    <AssemblyVersion>4.0.0.0</AssemblyVersion>
-    <FileVersion>4.0.0.0</FileVersion>
+    <LangVersion>latest</LangVersion>
     <Nullable>enable</Nullable>
-    <LangVersion>9.0</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
     <Optimize>true</Optimize>
-    <GenerateDocumentationFile>true</GenerateDocumentationFile>
-    <Description>Switch-SMAPI drop-in compatibility shim for StardewModdingAPI — allows PC mods to run on Nintendo Switch without recompilation.</Description>
+    <Version>4.5.2</Version>
+    <AssemblyVersion>4.5.2.0</AssemblyVersion>
+    <FileVersion>4.5.2.0</FileVersion>
+    <GenerateDocumentationFile>false</GenerateDocumentationFile>
+    <Description>Switch-SMAPI compatibility shim exposing the SMAPI 4.5.2 public API surface on Nintendo Switch.</Description>
+    <NoWarn>$(NoWarn);CS8632;CS1591;CS0618;CS0108</NoWarn>
+    <Deterministic>true</Deterministic>
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- Our own internal engine. -->
+    <ProjectReference Include="..\SMAPI.Toolkit.CoreInterfaces\SMAPI.Toolkit.CoreInterfaces.csproj" />
     <ProjectReference Include="..\..\managed\SwitchSMAPI\SwitchSMAPI.csproj" />
-
-    <!-- Harmony is re-exported so mods that reference it through us work. -->
-    <PackageReference Include="Lib.Harmony"     Version="2.3.3" />
-    <PackageReference Include="Newtonsoft.Json" Version="13.0.3" />
-    <PackageReference Include="Microsoft.CSharp" Version="4.7.0" />
   </ItemGroup>
 
-  <!-- Game assemblies — users provide these from a legal game dump.
-       Set $(StardewSwitchDump) to the extracted managed-assembly folder. -->
-  <ItemGroup Condition="'$(StardewSwitchDump)' != ''">
+  <ItemGroup>
+    <PackageReference Include="Lib.Harmony" Version="2.3.3" />
+    <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />
+    <PackageReference Include="Microsoft.CSharp" Version="4.7.0" />
+    <None Include="..\..\..\upstream\SMAPI\build\0Harmony.dll" Link="0Harmony.dll" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+  <!-- Game reference assemblies (see src/Directory.Build.props). -->
+  <ItemGroup>
     <Reference Include="Stardew Valley">
-      <HintPath>$(StardewSwitchDump)\Stardew Valley.dll</HintPath>
+      <HintPath>$(GameReferencePath)/Stardew Valley.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="StardewValley.GameData">
+      <HintPath>$(GameReferencePath)/StardewValley.GameData.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="MonoGame.Framework">
-      <HintPath>$(StardewSwitchDump)\MonoGame.Framework.dll</HintPath>
+      <HintPath>$(GameReferencePath)/MonoGame.Framework.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="xTile">
-      <HintPath>$(StardewSwitchDump)\xTile.dll</HintPath>
+      <HintPath>$(GameReferencePath)/xTile.dll</HintPath>
       <Private>false</Private>
     </Reference>
+    <Reference Include="BmFont">
+      <HintPath>$(GameReferencePath)/BmFont.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
+
+  <!-- Upstream SMAPI 4.5.2 public API (source snapshot in upstream/SMAPI).
+       Files that contain the desktop engine (Program, Constants, Context) or that
+       depend on large internal engine types are replaced by minimal shims in
+       Framework/ and Shim/. -->
+  <ItemGroup>
+    <Compile Include="..\..\..\upstream\SMAPI\src\SMAPI\*.cs"
+             Exclude="..\..\..\upstream\SMAPI\src\SMAPI\Constants.cs;..\..\..\upstream\SMAPI\src\SMAPI\Context.cs;..\..\..\upstream\SMAPI\src\SMAPI\Program.cs;..\..\..\upstream\SMAPI\src\SMAPI\LogLevel.cs;..\..\..\upstream\SMAPI\src\SMAPI\GamePlatform.cs"
+             Link="Upstream\Api\%(Filename)%(Extension)" />
+    <Compile Include="..\..\..\upstream\SMAPI\src\SMAPI\Events\*.cs"
+             Exclude="..\..\..\upstream\SMAPI\src\SMAPI\Events\AssetsInvalidatedEventArgs.cs;..\..\..\upstream\SMAPI\src\SMAPI\Events\ModMessageReceivedEventArgs.cs"
+             Link="Upstream\Events\%(Filename)%(Extension)" />
+    <Compile Include="..\..\..\upstream\SMAPI\src\SMAPI\Enums\*.cs"
+             Link="Upstream\Enums\%(Filename)%(Extension)" />
+    <Compile Include="..\..\..\upstream\SMAPI\src\SMAPI\Utilities\*.cs"
+             Exclude="..\..\..\upstream\SMAPI\src\SMAPI\Utilities\DelegatingModHooks.cs;..\..\..\upstream\SMAPI\src\SMAPI\Utilities\Keybind.cs;..\..\..\upstream\SMAPI\src\SMAPI\Utilities\KeybindList.cs"
+             Link="Upstream\Utilities\%(Filename)%(Extension)" />
+
+    <!-- Upstream Toolkit pieces needed by the public API (semantic versions). -->
+    <Compile Include="..\..\..\upstream\SMAPI\src\SMAPI.Toolkit\SemanticVersion.cs"
+             Link="Upstream\Toolkit\SemanticVersion.cs" />
+    <Compile Include="..\..\..\upstream\SMAPI\src\SMAPI.Toolkit\SemanticVersionComparer.cs"
+             Link="Upstream\Toolkit\SemanticVersionComparer.cs" />
+    <Compile Include="..\..\..\upstream\SMAPI\src\SMAPI.Toolkit\Framework\SemanticVersionReader.cs"
+             Link="Upstream\Toolkit\SemanticVersionReader.cs" />
+    <Compile Include="..\..\..\upstream\SMAPI\src\SMAPI.Toolkit\Utilities\Platform.cs"
+             Link="Upstream\Toolkit\Platform.cs" />
+    <Compile Include="..\..\..\upstream\SMAPI\src\SMAPI.Toolkit\Utilities\PathUtilities.cs"
+             Link="Upstream\Toolkit\PathUtilities.cs" />
+    <Compile Include="..\..\..\upstream\SMAPI\src\SMAPI.Toolkit\Serialization\SParseException.cs"
+             Link="Upstream\Toolkit\SParseException.cs" />
   </ItemGroup>
 
 </Project>

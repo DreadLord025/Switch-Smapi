@@ -69,12 +69,17 @@ def install_from_staging(staging: Path, sd: Path) -> None:
     count = merge_directory(staging, sd)
     log.info("Installed %d file(s)", count)
 
-    # Verify the critical file landed
-    bootstrap = sd / "atmosphere" / "contents" / TITLE_ID_GLOBAL / "exefs" / "subsdk9"
-    if bootstrap.exists():
-        log.info("Bootstrap NSO: OK (%d bytes)", bootstrap.stat().st_size)
-    else:
-        log.error("Bootstrap NSO not found at %s — install may have failed!", bootstrap)
+    # Verify the critical files landed for every supported title.
+    for title_id in ("0100E65002BB8000", "01009DF004CBC000"):
+        bootstrap = sd / "atmosphere" / "contents" / title_id / "exefs" / "subsdk9"
+        if bootstrap.exists():
+            log.info("Bootstrap NSO (%s): OK (%d bytes)", title_id, bootstrap.stat().st_size)
+        else:
+            log.error("Bootstrap NSO not found at %s — install may have failed!", bootstrap)
+
+    smapi_dll = sd / "SMAPI" / "SwitchSMAPI.dll"
+    if not smapi_dll.exists():
+        log.error("Managed engine missing at %s — install may have failed!", smapi_dll)
 
 
 def install_from_zip(zip_path: Path, sd: Path) -> None:
@@ -86,13 +91,22 @@ def install_from_zip(zip_path: Path, sd: Path) -> None:
         install_from_staging(staging, sd)
 
 
-def install_from_repo(sd: Path) -> None:
-    """Install directly from a local build (no ZIP needed)."""
-    staging = REPO_ROOT / "dist" / "staging"
-    if not staging.exists():
-        log.error("No staging directory found.  Run 'python3 tools/package_mod.py' first.")
+def install_from_repo(sd: Path, version: str = "local") -> None:
+    """Build a temporary payload from a local build (no ZIP needed)."""
+    tools_dir = Path(__file__).resolve().parent
+    if str(tools_dir) not in sys.path:
+        sys.path.insert(0, str(tools_dir))
+    import package_mod
+
+    if not package_mod.check_prerequisites():
+        log.error("Local build artefacts are missing. Build native + managed first.")
         sys.exit(1)
-    install_from_staging(staging, sd)
+
+    with tempfile.TemporaryDirectory(prefix="smapi_stage_") as tmp:
+        staging = Path(tmp)
+        title_ids = list(package_mod.DEFAULT_TITLE_IDS)
+        package_mod.make_layout(staging, version, title_ids, None, title_ids[0])
+        install_from_staging(staging, sd)
 
 
 def create_mods_folder(sd: Path) -> None:
@@ -124,6 +138,15 @@ def main() -> int:
 
     if args.dry_run:
         log.info("Dry-run mode — no files will be copied.")
+        log.info("Would install the Switch-SMAPI payload (atmosphere/contents/*/exefs/subsdk9 and SMAPI/*) to %s", sd)
+        if args.zip:
+            zip_path = Path(args.zip)
+            if not zip_path.exists():
+                log.error("ZIP not found: %s", zip_path)
+                return 1
+            with zipfile.ZipFile(zip_path) as zf:
+                for name in zf.namelist():
+                    log.info("  %s", name)
         return 0
 
     if args.zip:

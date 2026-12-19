@@ -20,17 +20,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
 
-      - name: Install build tools
-        run: |
-          apt-get update -qq
-          apt-get install -y --no-install-recommends python3
-
       - name: Build native NSO
         working-directory: src/native
         shell: bash
         run: |
           . /etc/profile.d/devkit-env.sh
-          make -j$(nproc)
+          make -j"$(nproc)"
 
       - name: Upload NSO
         uses: actions/upload-artifact@v4
@@ -38,14 +33,16 @@ jobs:
           name: SwitchSMAPI_Bootstrap
           path: src/native/output/SwitchSMAPI_Bootstrap.nso
 
-  # ── Managed C# framework ─────────────────────────────────────────────────────
+  # ── Managed C# framework + SMAPI compatibility shim ─────────────────────────
   #
-  # The solution contains two projects:
-  #   SwitchSMAPI.csproj         — core engine (no game DLLs needed)
-  #   StardewModdingAPI.csproj   — PC-mod compat shim (requires game DLLs, built by devs)
+  # The solution contains:
+  #   SwitchSMAPI.csproj                 — core engine
+  #   SMAPI.Toolkit.CoreInterfaces.csproj — upstream SMAPI 4.5.2 interfaces
+  #   StardewModdingAPI.csproj           — SMAPI 4.5.2 compat shim
   #
-  # CI builds only the core engine.  The compat shim is built locally with
-  # StardewSwitchDump=/path/to/game/managed pointing at a legal game dump.
+  # Reference assemblies are downloaded from StardewModders/mod-reference-assemblies
+  # so the build works without a game install; a real legal game dump can be used
+  # instead via /p:StardewSwitchDump=/path/to/managed.
 
   build-managed:
     name: Managed Framework (C#)
@@ -56,21 +53,25 @@ jobs:
 
       - uses: actions/setup-dotnet@v4
         with:
-          dotnet-version: "6.0.x"
+          dotnet-version: "8.0.x"
 
-      - name: Restore NuGet packages
-        working-directory: src/managed
-        run: dotnet restore SwitchSMAPI/SwitchSMAPI.csproj
+      - name: Fetch reference assemblies
+        run: python3 tools/fetch_reference_assemblies.py
 
       - name: Build (Release)
-        working-directory: src/managed
-        run: dotnet build SwitchSMAPI/SwitchSMAPI.csproj --configuration Release --no-restore
+        run: dotnet build src/managed/SwitchSMAPI.sln --configuration Release
 
-      - name: Upload managed assemblies
+      - name: Upload engine output
         uses: actions/upload-artifact@v4
         with:
-          name: SwitchSMAPI_Managed
+          name: SwitchSMAPI_Engine
           path: src/managed/SwitchSMAPI/bin/Release/netstandard2.0/
+
+      - name: Upload compat output
+        uses: actions/upload-artifact@v4
+        with:
+          name: SwitchSMAPI_Compat
+          path: src/compat/StardewModdingAPI/bin/Release/netstandard2.0/
 
   # ── Release package ──────────────────────────────────────────────────────────
 
@@ -89,19 +90,30 @@ jobs:
           name: SwitchSMAPI_Bootstrap
           path: src/native/output/
 
-      - name: Download managed assemblies
+      - name: Download engine output
         uses: actions/download-artifact@v4
         with:
-          name: SwitchSMAPI_Managed
+          name: SwitchSMAPI_Engine
           path: src/managed/SwitchSMAPI/bin/Release/netstandard2.0/
+
+      - name: Download compat output
+        uses: actions/download-artifact@v4
+        with:
+          name: SwitchSMAPI_Compat
+          path: src/compat/StardewModdingAPI/bin/Release/netstandard2.0/
 
       - name: Get version from tag
         id: version
         run: echo "VERSION=${GITHUB_REF_NAME#v}" >> $GITHUB_OUTPUT
 
       - name: Build release ZIP
-        run: |
-          python3 tools/package_mod.py --version ${{ steps.version.outputs.VERSION }}
+        run: python3 tools/package_mod.py --version ${{ steps.version.outputs.VERSION }}
+
+      - name: Upload package artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: SwitchSMAPI-${{ steps.version.outputs.VERSION }}
+          path: dist/SwitchSMAPI-${{ steps.version.outputs.VERSION }}.zip
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v2
@@ -111,9 +123,11 @@ jobs:
             ## Switch-SMAPI ${{ steps.version.outputs.VERSION }}
 
             ### Installation
-            1. Download the ZIP and merge the `atmosphere/` folder onto your SD card.
+            1. Download the ZIP and merge the `atmosphere/` and `SMAPI/` folders onto your SD card.
             2. Place mods in `sdmc:/SMAPI/Mods/`.
             3. Launch Stardew Valley.
 
-            ### Changelog
-            See [BUILDING.md](BUILDING.md) for build instructions.
+            ### Important
+            Stardew Valley 1.6.15.13 on Switch is compiled to native C++ by Sickhead's BRUTE
+            (no Mono runtime), so this loader cannot execute managed mods on that version.
+            See `docs/AUDIT.md` in the repository for the full technical analysis.

@@ -49,20 +49,22 @@ namespace SwitchSMAPI.Core {
 
         // ── Registration ──────────────────────────────────────────────────────
 
-        internal void Register(ModEntry entry) {
+        internal bool Register(ModEntry entry) {
             if (_byId.ContainsKey(entry.Manifest.UniqueID)) {
                 _monitor.Log($"Duplicate mod UniqueID '{entry.Manifest.UniqueID}' — skipping second registration", LogLevel.Warn);
-                return;
+                return false;
             }
             _byId[entry.Manifest.UniqueID] = entry;
+            return true;
         }
 
-        internal void RegisterSmapiMod(SmapiModEntry entry) {
-            if (_smapiById.ContainsKey(entry.Manifest.UniqueID)) {
+        internal bool RegisterSmapiMod(SmapiModEntry entry) {
+            if (_byId.ContainsKey(entry.Manifest.UniqueID) || _smapiById.ContainsKey(entry.Manifest.UniqueID)) {
                 _monitor.Log($"Duplicate mod UniqueID '{entry.Manifest.UniqueID}' — skipping second registration", LogLevel.Warn);
-                return;
+                return false;
             }
             _smapiById[entry.Manifest.UniqueID] = entry;
+            return true;
         }
 
         // ── Lookups ───────────────────────────────────────────────────────────

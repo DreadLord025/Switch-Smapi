@@ -1,57 +1,42 @@
-#pragma warning disable CS0618  // IContentHelper is Obsolete — we expose it for back-compat
 using System.IO;
 using Newtonsoft.Json;
 using StardewModdingAPI.Events;
-using InternalEventManager   = SwitchSMAPI.Framework.Events.EventManager;
-using InternalInputHelper    = SwitchSMAPI.Framework.Input.InputHelper;
-using InternalLogManager     = SwitchSMAPI.Framework.Logging.LogManager;
-using InternalContentHelper  = SwitchSMAPI.Framework.Content.ContentHelper;
-using InternalDataHelper     = SwitchSMAPI.Framework.Data.DataHelper;
-using InternalReflector      = SwitchSMAPI.Framework.Reflection.Reflector;
-using InternalTranslation    = SwitchSMAPI.Framework.Translation.TranslationHelper;
-using InternalMultiplayer    = SwitchSMAPI.Framework.Multiplayer.MultiplayerHelper;
+using InternalEventManager  = SwitchSMAPI.Framework.Events.EventManager;
+using InternalInputHelper   = SwitchSMAPI.Framework.Input.InputHelper;
+using InternalLogManager    = SwitchSMAPI.Framework.Logging.LogManager;
+using InternalMonitor       = SwitchSMAPI.Framework.Logging.Monitor;
+using InternalContentHelper = SwitchSMAPI.Framework.Content.ContentHelper;
+using InternalDataHelper    = SwitchSMAPI.Framework.Data.DataHelper;
+using InternalReflector     = SwitchSMAPI.Framework.Reflection.Reflector;
+using InternalTranslation   = SwitchSMAPI.Framework.Translation.TranslationHelper;
+using InternalMultiplayer   = SwitchSMAPI.Framework.Multiplayer.MultiplayerHelper;
 
 namespace StardewModdingAPI.Framework {
 
-    /// <summary>
-    /// Implements <see cref="IModHelper"/> for PC mods running on Switch.
-    /// Each mod that loads via the compat shim receives one of these, wired to the
-    /// internal SwitchSMAPI engine.
-    /// </summary>
-    public sealed class SmapiModHelper : IModHelper {
-
-        // ── Config serialiser ─────────────────────────────────────────────────
-
-        private static readonly JsonSerializerSettings ConfigJson = new JsonSerializerSettings {
+    /// <summary>Implements upstream <see cref="IModHelper"/> for PC mods running on Switch.</summary>
+    internal sealed class SmapiModHelper : IModHelper {
+        private static readonly JsonSerializerSettings ConfigJson = new() {
             Formatting           = Formatting.Indented,
             NullValueHandling    = NullValueHandling.Ignore,
             DefaultValueHandling = DefaultValueHandling.Include,
         };
 
-        // ── IModHelper ────────────────────────────────────────────────────────
+        public string DirectoryPath { get; }
+        public IModEvents Events { get; }
+        public ICommandHelper ConsoleCommands { get; }
+        public IGameContentHelper GameContent { get; }
+        public IModContentHelper ModContent { get; }
+        public IContentPackHelper ContentPacks { get; }
+        public IDataHelper Data { get; }
+        public IInputHelper Input { get; }
+        public IReflectionHelper Reflection { get; }
+        public IModRegistry ModRegistry { get; }
+        public IMultiplayerHelper Multiplayer { get; }
+        public ITranslationHelper Translation { get; }
 
-        public string            DirectoryPath   { get; }
-        public IManifest         ModManifest     { get; }
-        public IModEvents        Events          { get; }
-        public IGameContentHelper GameContent    { get; }
-        public IModContentHelper  ModContent     { get; }
+        // Kept for the SwitchSMAPI internal wiring (not part of upstream IModHelper).
+        internal IManifest ModManifest { get; }
 
-        [System.Obsolete("Use GameContent or ModContent instead.")]
-        public IContentHelper    Content         { get; }
-
-        public IDataHelper       Data            { get; }
-        public IInputHelper      Input           { get; }
-        public IReflectionHelper Reflection      { get; }
-        public IMultiplayerHelper Multiplayer    { get; }
-        public ITranslationHelper Translation    { get; }
-        public ICommandHelper    ConsoleCommands { get; }
-
-        // ── Construction ──────────────────────────────────────────────────────
-
-        /// <summary>
-        /// Build a fully-wired helper for one PC mod.
-        /// All internal helpers are passed in from the <see cref="SwitchSMAPI.Core.ModLoader"/>.
-        /// </summary>
         public SmapiModHelper(
             string                           modDirectory,
             SwitchSMAPI.Framework.IManifest  internalManifest,
@@ -61,28 +46,28 @@ namespace StardewModdingAPI.Framework {
             string                           globalDataRoot)
         {
             DirectoryPath = modDirectory;
-            ModManifest   = new SmapiManifestAdapter(internalManifest);
+            string modId = internalManifest.UniqueID;
+            ModManifest = new SmapiManifestAdapter(internalManifest);
 
-            var monitor      = logManager.GetMonitor(internalManifest.Name);
-            var contentInner = new InternalContentHelper(modDirectory, internalManifest.UniqueID, monitor);
-            var dataInner    = new InternalDataHelper(modDirectory, internalManifest.UniqueID, globalDataRoot, monitor);
+            InternalMonitor monitor = logManager.GetMonitor(internalManifest.Name);
+            var contentInner = new InternalContentHelper(modDirectory, modId, monitor);
+            var dataInner    = new InternalDataHelper(modDirectory, modId, globalDataRoot, monitor);
             var reflInner    = new InternalReflector();
             var transInner   = new InternalTranslation(modDirectory, monitor);
-            var mpInner      = new InternalMultiplayer(internalManifest.UniqueID, monitor);
+            var mpInner      = new InternalMultiplayer(modId, monitor);
 
-            Events          = new SmapiModEvents(eventManager);
-            GameContent     = new SmapiGameContentHelper(contentInner, monitor);
-            ModContent      = new SmapiModContentHelper(contentInner);
-            Content         = new SmapiLegacyContentHelper(contentInner);
+            Events          = new SmapiModEvents(eventManager, inputHelper);
+            ConsoleCommands = new SmapiCommandHelper(modId);
+            GameContent     = new SmapiGameContentHelper(contentInner, monitor, modId);
+            ModContent      = new SmapiModContentHelper(contentInner, modId);
+            ContentPacks    = new SmapiContentPackHelper(modDirectory, modId, monitor, globalDataRoot);
             Data            = new SmapiDataHelper(dataInner);
-            Input           = new SmapiInputHelper(inputHelper);
-            Reflection      = new SmapiReflectionHelper(reflInner);
-            Multiplayer     = new SmapiMultiplayerHelper(mpInner);
-            Translation     = new SmapiTranslationHelper(transInner);
-            ConsoleCommands = new SmapiCommandHelper();
+            Input           = new SmapiInputHelper(inputHelper, modId);
+            Reflection      = new SmapiReflectionHelper(reflInner, modId);
+            ModRegistry     = new SmapiModRegistry(modId);
+            Multiplayer     = new SmapiMultiplayerHelper(mpInner, modId);
+            Translation     = new SmapiTranslationHelper(transInner, modId);
         }
-
-        // ── Config ────────────────────────────────────────────────────────────
 
         public TConfig ReadConfig<TConfig>() where TConfig : class, new() {
             string path = Path.Combine(DirectoryPath, "config.json");
@@ -102,4 +87,3 @@ namespace StardewModdingAPI.Framework {
         }
     }
 }
-#pragma warning restore CS0618

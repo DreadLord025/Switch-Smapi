@@ -7,6 +7,7 @@
     <Nullable>enable</Nullable>
     <LangVersion>9.0</LangVersion>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <CopyLocalLockFileAssemblies>true</CopyLocalLockFileAssemblies>
     <Optimize>true</Optimize>
     <GenerateDocumentationFile>true</GenerateDocumentationFile>
     <DocumentationFile>bin\$(Configuration)\$(TargetFramework)\SwitchSMAPI.xml</DocumentationFile>
@@ -18,24 +19,37 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <!-- Lib.Harmony provides the netstandard2.0 reference assembly; the runtime
+         0Harmony.dll is copied from upstream SMAPI's bundle below (it targets a
+         newer runtime and cannot be used as a compile-time reference here). -->
     <PackageReference Include="Lib.Harmony"       Version="2.3.3" />
-    <PackageReference Include="Newtonsoft.Json"   Version="13.0.3" />
+    <PackageReference Include="Newtonsoft.Json"   Version="13.0.4" />
     <PackageReference Include="Microsoft.CSharp"  Version="4.7.0" />
+    <None Include="..\..\..\upstream\SMAPI\build\0Harmony.dll" Link="0Harmony.dll" CopyToOutputDirectory="PreserveNewest" />
   </ItemGroup>
 
-  <!-- These references point at legal game dump assemblies.
-       Set $(StardewSwitchDump) to the folder containing them. -->
-  <ItemGroup Condition="'$(StardewSwitchDump)' != ''">
+  <!-- Game reference assemblies. Set $(StardewSwitchDump) to a legal game dump;
+       if not set, Directory.Build.props falls back to src/managed/refs (reference
+       assemblies fetched by tools/fetch_reference_assemblies.py). -->
+  <ItemGroup>
     <Reference Include="Stardew Valley">
-      <HintPath>$(StardewSwitchDump)\Stardew Valley.dll</HintPath>
+      <HintPath>$(GameReferencePath)/Stardew Valley.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="StardewValley.GameData">
+      <HintPath>$(GameReferencePath)/StardewValley.GameData.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="MonoGame.Framework">
-      <HintPath>$(StardewSwitchDump)\MonoGame.Framework.dll</HintPath>
+      <HintPath>$(GameReferencePath)/MonoGame.Framework.dll</HintPath>
       <Private>false</Private>
     </Reference>
     <Reference Include="xTile">
-      <HintPath>$(StardewSwitchDump)\xTile.dll</HintPath>
+      <HintPath>$(GameReferencePath)/xTile.dll</HintPath>
+      <Private>false</Private>
+    </Reference>
+    <Reference Include="BmFont">
+      <HintPath>$(GameReferencePath)/BmFont.dll</HintPath>
       <Private>false</Private>
     </Reference>
   </ItemGroup>

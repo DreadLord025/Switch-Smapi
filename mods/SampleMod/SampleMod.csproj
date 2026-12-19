@@ -10,6 +10,9 @@
     <!-- Build output goes to the mod folder for easy testing -->
     <OutputPath>bin\$(Configuration)\</OutputPath>
     <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <!-- Default SDK/reference locations for the local repo build. -->
+    <SwitchSMAPISDK Condition="'$(SwitchSMAPISDK)' == ''">$(MSBuildThisFileDirectory)..\..\src\managed\SwitchSMAPI\bin\Release\netstandard2.0</SwitchSMAPISDK>
+    <StardewSwitchDump Condition="'$(StardewSwitchDump)' == ''">$(MSBuildThisFileDirectory)..\..\src\managed\refs</StardewSwitchDump>
   </PropertyGroup>
 
   <ItemGroup>
@@ -19,12 +22,12 @@
       <Private>false</Private>
     </Reference>
 
-    <!-- Game assemblies — set StardewSwitchDump to a legal game dump. -->
-    <Reference Include="Stardew Valley" Condition="'$(StardewSwitchDump)' != ''">
+    <!-- Game reference assemblies — set StardewSwitchDump to a legal game dump. -->
+    <Reference Include="Stardew Valley">
       <HintPath>$(StardewSwitchDump)\Stardew Valley.dll</HintPath>
       <Private>false</Private>
     </Reference>
-    <Reference Include="MonoGame.Framework" Condition="'$(StardewSwitchDump)' != ''">
+    <Reference Include="MonoGame.Framework">
       <HintPath>$(StardewSwitchDump)\MonoGame.Framework.dll</HintPath>
       <Private>false</Private>
     </Reference>
