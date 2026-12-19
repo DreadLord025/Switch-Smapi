@@ -51,6 +51,7 @@
     <Project Path="SMAPI.Mods.ConsoleCommands/SMAPI.Mods.ConsoleCommands.csproj" />
     <Project Path="SMAPI.Mods.SaveBackup/SMAPI.Mods.SaveBackup.csproj" />
   </Folder>
+  <Project Path="0Harmony/0Harmony.csproj" />
   <Project Path="SMAPI.Installer/SMAPI.Installer.csproj">
     <BuildDependency Project="SMAPI.Mods.ConsoleCommands/SMAPI.Mods.ConsoleCommands.csproj" />
     <BuildDependency Project="SMAPI.Mods.SaveBackup/SMAPI.Mods.SaveBackup.csproj" />

@@ -27,6 +27,9 @@ public static class EmbeddedEntry
         if (catalog is IBakedHarmonyPlanProvider planProvider)
             HarmonyPlanRegistry.LoadFromJson(planProvider.HarmonyPlanJson);
 
+        // connect the optional AOT-safe 0Harmony stub facade (if present) to the loaded plan
+        HarmonyRuntimeIntegration.ConfigureBridge(host.LogSink);
+
         SCore.RunEmbedded(host, catalog);
     }
 }

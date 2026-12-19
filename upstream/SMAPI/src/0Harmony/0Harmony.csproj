@@ -1,0 +1,29 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <!--
+      AOT-safe stub facade for the HarmonyLib public API used by SMAPI mods.
+      Assembly identity matches the 0Harmony.dll bundled with SMAPI (2.2.2.0, unsigned).
+      This project must never reference System.Reflection.Emit or any code-generation API.
+    -->
+    <AssemblyName>0Harmony</AssemblyName>
+    <RootNamespace>HarmonyLib</RootNamespace>
+    <TargetFramework>net6.0</TargetFramework>
+    <LangVersion>latest</LangVersion>
+    <Nullable>enable</Nullable>
+    <ImplicitUsings>disable</ImplicitUsings>
+    <GenerateDocumentationFile>true</GenerateDocumentationFile>
+    <Deterministic>true</Deterministic>
+    <DebugType>embedded</DebugType>
+
+    <!-- match the real bundled upstream/SMAPI/build/0Harmony.dll identity -->
+    <Version>2.2.2</Version>
+    <AssemblyVersion>2.2.2.0</AssemblyVersion>
+    <FileVersion>2.2.2.0</FileVersion>
+    <InformationalVersion>2.2.2-nojit-stub-facade</InformationalVersion>
+    <AssemblyTitle>0Harmony (SMAPI no-JIT stub facade)</AssemblyTitle>
+    <Product>Harmony no-JIT stub facade</Product>
+    <Description>AOT-safe no-op facade for the HarmonyLib API used by SMAPI mods; no detours or dynamic code are generated.</Description>
+    <AppendTargetFrameworkToOutputPath>false</AppendTargetFrameworkToOutputPath>
+    <GenerateAssemblyInfo>true</GenerateAssemblyInfo>
+  </PropertyGroup>
+</Project>
