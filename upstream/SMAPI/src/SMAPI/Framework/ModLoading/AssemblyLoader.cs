@@ -102,6 +102,21 @@ internal class AssemblyLoader : IDisposable
         }
     }
 
+#if SMAPI_NO_JIT
+    /// <summary>Preprocess and load an assembly.</summary>
+    /// <param name="mod">The mod for which the assembly is being loaded.</param>
+    /// <param name="assemblyFile">The assembly file.</param>
+    /// <param name="assumeCompatible">Assume the mod is compatible, even if incompatible code is detected.</param>
+    /// <returns>Returns the rewrite metadata for the preprocessed assembly.</returns>
+    /// <exception cref="NotSupportedException">Always thrown in no-JIT builds, where mod assemblies must be baked ahead of time.</exception>
+    public Assembly Load(IModMetadata mod, FileInfo assemblyFile, bool assumeCompatible)
+    {
+        throw new NotSupportedException(
+            $"Runtime mod assembly loading is disabled in this no-JIT build (tried to load '{assemblyFile.FullName}' for mod '{mod.DisplayName}'). "
+            + $"Bake mod assemblies into the host image and expose their entry types through {nameof(Hosting.IBakedModCatalog)} instead."
+        );
+    }
+#else
     /// <summary>Preprocess and load an assembly.</summary>
     /// <param name="mod">The mod for which the assembly is being loaded.</param>
     /// <param name="assemblyFile">The assembly file.</param>
@@ -189,6 +204,7 @@ internal class AssemblyLoader : IDisposable
         // last assembly loaded is the root
         return lastAssembly!;
     }
+#endif
 
     /// <summary>Get whether an assembly is loaded.</summary>
     /// <param name="reference">The assembly name reference.</param>

@@ -335,7 +335,11 @@ namespace StardewModdingAPI.Integrations.GenericModConfigMenu
             return new ModRegistryHelper(
                 mod: smapiMod,
                 registry: internalRegistry,
+#if SMAPI_NO_JIT
+                proxyFactory: new NoJitInterfaceProxyFactory(monitor),
+#else
                 proxyFactory: new InterfaceProxyFactory(),
+#endif
                 monitor: monitor
             );
         }

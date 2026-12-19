@@ -16,6 +16,9 @@
     <!-- tiered compilation breaks Harmony -->
     <TieredCompilation>false</TieredCompilation>
     <ApplicationManifest>app.manifest</ApplicationManifest>
+
+    <!-- no-JIT / Switch AOT embedded build: library without the desktop entry point or dynamic-code dependencies -->
+    <OutputType Condition="'$(SMAPI_NO_JIT)' == 'true'">Library</OutputType>
   </PropertyGroup>
 
   <Import Project="..\..\build\common.targets" />
@@ -62,4 +65,14 @@
   </ItemGroup>
 
   <Import Project="..\SMAPI.Internal\SMAPI.Internal.projitems" Label="Shared" />
+
+  <!-- no-JIT / Switch AOT build: drop every dynamic-code dependency so leftover references fail at compile time -->
+  <ItemGroup Condition="'$(SMAPI_NO_JIT)' == 'true'">
+    <PackageReference Remove="MonoMod.Common" />
+    <PackageReference Remove="Pintail" />
+    <PackageReference Remove="System.Reflection.Emit" />
+    <Reference Remove="..\..\build\0Harmony.dll" />
+    <!-- no terminal exists on a no-JIT host; the no-op NullConsoleWriter replaces the colorful console writer -->
+    <Compile Remove="$(MSBuildProjectDirectory)\..\SMAPI.Internal\ConsoleWriting\ColorfulConsoleWriter.cs" />
+  </ItemGroup>
 </Project>

@@ -207,6 +207,16 @@ internal class GameContentManager : BaseContentManager
     private IAssetData ApplyEditors<T>(IAssetInfo info, IAssetData asset, List<AssetEditOperation>? editOperations)
         where T : notnull
     {
+        return this.ApplyEditorsCore(info, asset, editOperations, typeof(T));
+    }
+
+    /// <summary>Apply any editors to a loaded asset for a runtime asset type, without closing a generic method at runtime.</summary>
+    /// <param name="info">The basic asset metadata.</param>
+    /// <param name="asset">The loaded asset.</param>
+    /// <param name="editOperations">The edit operations to apply to the asset.</param>
+    /// <param name="expectedType">The expected asset type used for validation and diagnostic messages.</param>
+    private IAssetData ApplyEditorsCore(IAssetInfo info, IAssetData asset, List<AssetEditOperation>? editOperations, Type expectedType)
+    {
         if (editOperations?.Count is not > 0)
             return asset;
 
@@ -217,12 +227,16 @@ internal class GameContentManager : BaseContentManager
             Type actualType = asset.Data.GetType();
             Type? actualOpenType = actualType.IsGenericType ? actualType.GetGenericTypeDefinition() : null;
 
-            if (typeof(T) != actualType && (actualOpenType == typeof(Dictionary<,>) || actualOpenType == typeof(List<>) || actualType == typeof(Texture2D) || actualType == typeof(Map)))
+            if (expectedType != actualType && (actualOpenType == typeof(Dictionary<,>) || actualOpenType == typeof(List<>) || actualType == typeof(Texture2D) || actualType == typeof(Map)))
             {
+#if SMAPI_NO_JIT
+                return this.ApplyEditorsCore(info, asset, editOperations, actualType);
+#else
                 return (IAssetData)this.GetType()
                     .GetMethod(nameof(this.ApplyEditors), BindingFlags.NonPublic | BindingFlags.Instance)!
                     .MakeGenericMethod(actualType)
                     .Invoke(this, [info, asset, editOperations])!;
+#endif
             }
         }
 
@@ -256,9 +270,9 @@ internal class GameContentManager : BaseContentManager
                 mod.LogAsMod($"Mod incorrectly set asset '{info.Name}'{this.GetOnBehalfOfLabel(editor.OnBehalfOf)} to a null value; ignoring override.", LogLevel.Warn);
                 asset = GetNewData(prevAsset);
             }
-            else if (asset.Data is not T)
+            else if (!expectedType.IsInstanceOfType(asset.Data))
             {
-                mod.LogAsMod($"Mod incorrectly set asset '{asset.Name}'{this.GetOnBehalfOfLabel(editor.OnBehalfOf)} to incompatible type '{asset.Data.GetType()}', expected '{typeof(T)}'; ignoring override.", LogLevel.Warn);
+                mod.LogAsMod($"Mod incorrectly set asset '{asset.Name}'{this.GetOnBehalfOfLabel(editor.OnBehalfOf)} to incompatible type '{asset.Data.GetType()}', expected '{expectedType}'; ignoring override.", LogLevel.Warn);
                 asset = GetNewData(prevAsset);
             }
         }

@@ -3,7 +3,11 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+#if SMAPI_NO_JIT
+using StardewModdingAPI.Hosting;
+#else
 using HarmonyLib;
+#endif
 
 namespace StardewModdingAPI.Framework.Commands;
 
@@ -106,6 +110,34 @@ internal class HarmonySummaryCommand : IInternalCommand
     /// <summary>Get all current Harmony patches.</summary>
     private IEnumerable<SearchResult> GetAllPatches()
     {
+#if SMAPI_NO_JIT
+        // no live Harmony runtime; report the patches pre-applied offline
+        foreach (IGrouping<string, HarmonyPatchPlanEntry> targetGroup in HarmonyPlanRegistry.Entries
+            .Where(p => p.Status == HarmonyPatchStatus.Applied)
+            .GroupBy(p => p.Target, StringComparer.Ordinal))
+        {
+            // get patch types by owner
+            var typesByOwner = new Dictionary<string, ISet<PatchType>>();
+            foreach (HarmonyPatchPlanEntry entry in targetGroup)
+            {
+                string owner = entry.EffectiveOwner;
+                if (!typesByOwner.TryGetValue(owner, out ISet<PatchType>? patchTypes))
+                    typesByOwner[owner] = patchTypes = new HashSet<PatchType>();
+                patchTypes.Add(HarmonySummaryCommand.ToPatchType(entry.Kind));
+            }
+
+            // create search result
+            string patchMethods = string.Join(", ", targetGroup
+                .Select(p => p.PatchMethod)
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .Distinct(StringComparer.Ordinal));
+            string description = string.IsNullOrWhiteSpace(patchMethods)
+                ? $"{targetGroup.Key} (pre-applied offline)"
+                : $"{targetGroup.Key} (pre-applied offline: {patchMethods})";
+
+            yield return new SearchResult(targetGroup.Key, description, typesByOwner);
+        }
+#else
         foreach (MethodBase method in Harmony.GetAllPatchedMethods().ToArray())
         {
             // get metadata for method
@@ -134,7 +166,24 @@ internal class HarmonySummaryCommand : IInternalCommand
             // create search result
             yield return new SearchResult(method, typesByOwner);
         }
+#endif
     }
+
+#if SMAPI_NO_JIT
+    /// <summary>Map a plan entry kind to the command's patch type.</summary>
+    /// <param name="kind">The plan entry kind.</param>
+    private static PatchType ToPatchType(HarmonyPatchKind kind)
+    {
+        return kind switch
+        {
+            HarmonyPatchKind.Prefix => PatchType.Prefix,
+            HarmonyPatchKind.Postfix => PatchType.Postfix,
+            HarmonyPatchKind.Finalizer => PatchType.Finalizer,
+            HarmonyPatchKind.Transpiler => PatchType.Transpiler,
+            _ => throw new ArgumentOutOfRangeException(nameof(kind), kind, "Unknown Harmony patch kind.")
+        };
+    }
+#endif
 
     /// <summary>A Harmony patch type.</summary>
     private enum PatchType
@@ -171,6 +220,7 @@ internal class HarmonySummaryCommand : IInternalCommand
         /*********
         ** Public methods
         *********/
+#if !SMAPI_NO_JIT
         /// <summary>Construct an instance.</summary>
         /// <param name="method">The patched method.</param>
         /// <param name="patchTypesByOwner">The patch types by the Harmony instance ID that added them.</param>
@@ -180,5 +230,17 @@ internal class HarmonySummaryCommand : IInternalCommand
             this.MethodDescription = method.FullDescription();
             this.PatchTypesByOwner = patchTypesByOwner;
         }
+#else
+        /// <summary>Construct an instance from an offline patch plan target.</summary>
+        /// <param name="methodName">A simple human-readable name for the patched method.</param>
+        /// <param name="methodDescription">A detailed description for the patched method.</param>
+        /// <param name="patchTypesByOwner">The patch types by the Harmony instance ID that added them.</param>
+        public SearchResult(string methodName, string methodDescription, IDictionary<string, ISet<PatchType>> patchTypesByOwner)
+        {
+            this.MethodName = methodName;
+            this.MethodDescription = methodDescription;
+            this.PatchTypesByOwner = patchTypesByOwner;
+        }
+#endif
     }
 }

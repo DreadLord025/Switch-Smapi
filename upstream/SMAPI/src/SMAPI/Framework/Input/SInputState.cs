@@ -3,6 +3,9 @@ using System.Collections.Generic;
 using System.Linq;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Input;
+#if SMAPI_NO_JIT
+using StardewModdingAPI.Hosting;
+#endif
 using StardewValley;
 
 #pragma warning disable 809 // obsolete override of non-obsolete method (this is deliberate)
@@ -83,7 +86,12 @@ internal sealed class SInputState : InputState
             MouseStateBuilder mouse = this.MouseStateBuilder;
 
             // get real values
+#if SMAPI_NO_JIT
+            GamePadState? hostGamePadState = PlatformHost.GetGamePadState(playerIndex: 0);
+            controller.Reset(hostGamePadState ?? base.GetGamePadState());
+#else
             controller.Reset(base.GetGamePadState());
+#endif
             keyboard.Reset(base.GetKeyboardState());
             mouse.Reset(base.GetMouseState());
             Vector2 cursorAbsolutePos = new((mouse.X * zoomMultiplier) + Game1.viewport.X, (mouse.Y * zoomMultiplier) + Game1.viewport.Y);

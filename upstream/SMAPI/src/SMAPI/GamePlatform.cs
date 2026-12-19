@@ -15,5 +15,8 @@ public enum GamePlatform
     Mac = Platform.Mac,
 
     /// <summary>The Windows version of the game.</summary>
-    Windows = Platform.Windows
+    Windows = Platform.Windows,
+
+    /// <summary>The Nintendo Switch homebrew (AOT / no-JIT) build. Appended to keep the existing numeric values stable.</summary>
+    Switch = Platform.Switch
 }

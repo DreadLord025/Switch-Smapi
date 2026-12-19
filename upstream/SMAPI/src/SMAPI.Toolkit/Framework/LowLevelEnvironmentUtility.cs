@@ -16,11 +16,13 @@ internal static class LowLevelEnvironmentUtility
     /*********
     ** Fields
     *********/
+#if !SMAPI_NO_JIT
     /// <summary>Get the OS name from the system uname command.</summary>
     /// <param name="buffer">The buffer to fill with the resulting string.</param>
     [DllImport("libc")]
     [SuppressMessage("ReSharper", "IdentifierTypo", Justification = "This is the actual external command name.")]
     private static extern int uname(IntPtr buffer);
+#endif
 
 
     /*********
@@ -29,6 +31,10 @@ internal static class LowLevelEnvironmentUtility
     /// <summary>Detect the current OS.</summary>
     public static string DetectPlatform()
     {
+#if SMAPI_NO_JIT
+        // the embedded no-JIT build is always the Switch homebrew target; no uname/Process probing
+        return nameof(Platform.Switch);
+#else
         switch (Environment.OSVersion.Platform)
         {
             case PlatformID.MacOSX:
@@ -46,12 +52,18 @@ internal static class LowLevelEnvironmentUtility
             default:
                 return nameof(Platform.Windows);
         }
+#endif
     }
 
     /// <summary>Get the human-readable OS name and version.</summary>
     /// <param name="platform">The current platform.</param>
     public static string GetFriendlyPlatformName(string platform)
     {
+#if SMAPI_NO_JIT
+        if (platform == nameof(Platform.Switch))
+            return "Nintendo Switch (AOT, no-JIT)";
+#endif
+
         string name = Environment.OSVersion.ToString();
 
         switch (platform)
@@ -72,6 +84,10 @@ internal static class LowLevelEnvironmentUtility
                     name = $"Windows {mainVersion} ({name.Replace("Microsoft Windows NT ", "")})";
                 }
                 break;
+
+            case nameof(Platform.Switch):
+                name = "Nintendo Switch (AOT, no-JIT)";
+                break;
         }
 
         return name;
@@ -88,6 +104,7 @@ internal static class LowLevelEnvironmentUtility
     /*********
     ** Private methods
     *********/
+#if !SMAPI_NO_JIT
     /// <summary>Detect whether the code is running on Android.</summary>
     /// <remarks>
     /// This code is derived from https://stackoverflow.com/a/47521647/262123. It detects Android by calling the
@@ -147,4 +164,5 @@ internal static class LowLevelEnvironmentUtility
                 Marshal.FreeHGlobal(buffer);
         }
     }
+#endif
 }

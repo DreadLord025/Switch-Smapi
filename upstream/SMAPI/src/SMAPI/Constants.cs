@@ -10,6 +10,9 @@ using StardewModdingAPI.Framework.ModLoading;
 using StardewModdingAPI.Toolkit.Framework;
 using StardewModdingAPI.Toolkit.Utilities;
 using StardewValley;
+#if SMAPI_NO_JIT
+using StardewModdingAPI.Hosting;
+#endif
 
 namespace StardewModdingAPI;
 
@@ -30,11 +33,19 @@ internal static class EarlyConstants
     /*********
     ** Accessors
     *********/
+#if SMAPI_NO_JIT
+    /// <summary>The path to the game folder (provided by the platform host in no-JIT builds).</summary>
+    public static string GamePath => PlatformHost.Current.GamePath;
+
+    /// <summary>The absolute path to the folder containing SMAPI's internal files (provided by the platform host in no-JIT builds).</summary>
+    public static string InternalFilesPath => PlatformHost.Current.InternalFilesPath;
+#else
     /// <summary>The path to the game folder.</summary>
     public static string GamePath { get; } = Path.GetDirectoryName(Assembly.GetExecutingAssembly().Location)!;
 
     /// <summary>The absolute path to the folder containing SMAPI's internal files.</summary>
     public static readonly string InternalFilesPath = Path.Combine(EarlyConstants.GamePath, "smapi-internal");
+#endif
 
     /// <summary>The target game platform.</summary>
     internal static GamePlatform Platform { get; } = (GamePlatform)Enum.Parse(typeof(GamePlatform), LowLevelEnvironmentUtility.DetectPlatform());
@@ -79,6 +90,22 @@ public static class Constants
     /// <summary>The game framework running the game.</summary>
     public static GameFramework GameFramework { get; } = EarlyConstants.GameFramework;
 
+#if SMAPI_NO_JIT
+    /// <summary>The path to the game folder.</summary>
+    public static string GamePath => PlatformHost.Current.GamePath;
+
+    /// <summary>The path to the game's <c>Content</c> folder.</summary>
+    public static string ContentPath => PlatformHost.Current.ContentPath;
+
+    /// <summary>The directory path containing Stardew Valley's app data.</summary>
+    public static string DataPath => PlatformHost.Current.DataPath;
+
+    /// <summary>The directory path in which error logs should be stored.</summary>
+    public static string LogDir => PlatformHost.Current.LogDir;
+
+    /// <summary>The directory path where all saves are stored.</summary>
+    public static string SavesPath => PlatformHost.Current.SavesPath;
+#else
     /// <summary>The path to the game folder.</summary>
     public static string GamePath { get; } = EarlyConstants.GamePath;
 
@@ -93,6 +120,7 @@ public static class Constants
 
     /// <summary>The directory path where all saves are stored.</summary>
     public static string SavesPath { get; } = Path.Combine(Constants.DataPath, "Saves");
+#endif
 
     /// <summary>The name of the current save folder (if save info is available, regardless of whether the save file exists yet).</summary>
     public static string? SaveFolderName => Constants.GetSaveFolderName();
@@ -115,7 +143,11 @@ public static class Constants
     internal const string HomePageUrl = "https://smapi.io";
 
     /// <summary>The absolute path to the folder containing SMAPI's internal files.</summary>
+#if SMAPI_NO_JIT
+    internal static string InternalFilesPath => EarlyConstants.InternalFilesPath;
+#else
     internal static readonly string InternalFilesPath = EarlyConstants.InternalFilesPath;
+#endif
 
     /// <summary>The file path for the SMAPI configuration file.</summary>
     internal static string ApiConfigPath => Path.Combine(Constants.InternalFilesPath, "config.json");
@@ -157,7 +189,11 @@ public static class Constants
     internal static string UpdateMarker => Path.Combine(Constants.InternalFilesPath, "StardewModdingAPI.update.marker");
 
     /// <summary>The default full path to search for mods.</summary>
+#if SMAPI_NO_JIT
+    internal static string DefaultModsPath => PlatformHost.Current.ModsPath;
+#else
     internal static string DefaultModsPath { get; } = Path.Combine(Constants.GamePath, "Mods");
+#endif
 
     /// <summary>The actual full path to search for mods.</summary>
     internal static string ModsPath { get; set; } = null!; // initialized early during SMAPI startup

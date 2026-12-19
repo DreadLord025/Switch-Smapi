@@ -8,6 +8,7 @@ using System.Threading;
 using StardewModdingAPI.Framework.Commands;
 using StardewModdingAPI.Framework.Models;
 using StardewModdingAPI.Framework.ModLoading;
+using StardewModdingAPI.Hosting;
 using StardewModdingAPI.Internal;
 using StardewModdingAPI.Internal.ConsoleWriting;
 using StardewModdingAPI.Toolkit.Framework.ModData;
@@ -29,7 +30,11 @@ internal class LogManager : IDisposable
     private readonly Func<string, string, Monitor> GetMonitorImpl;
 
     /// <summary>The console writer which sends color-coded text to the console.</summary>
+#if SMAPI_NO_JIT
+    private readonly IConsoleWriter ConsoleWriter;
+#else
     private readonly ColorfulConsoleWriter ConsoleWriter;
+#endif
 
     /// <summary>The monitors managed by SMAPI.</summary>
     private readonly List<Monitor> Monitors = [];
@@ -65,7 +70,11 @@ internal class LogManager : IDisposable
         this.LogFile = new LogFileManager(logPath);
 
         // init monitor
+#if SMAPI_NO_JIT
+        this.ConsoleWriter = NullConsoleWriter.Instance;
+#else
         this.ConsoleWriter = new ColorfulConsoleWriter(Constants.Platform, colorSchemeId, colorConfig);
+#endif
         this.GetMonitorImpl = (id, name) => this.CreateAndRegisterMonitor(id, name, verboseLogging, getScreenIdForLog, writeToConsole, isDeveloperMode);
 
         this.Monitor = this.GetMonitor("SMAPI", "SMAPI");
@@ -91,7 +100,9 @@ internal class LogManager : IDisposable
     /// <param name="title">The new window title.</param>
     public void SetConsoleTitle(string title)
     {
+#if !SMAPI_NO_JIT
         Console.Title = title;
+#endif
     }
 
     /// <summary>Apply the SMAPI settings to the log manager and its managed monitors.</summary>
@@ -104,7 +115,9 @@ internal class LogManager : IDisposable
         foreach (Monitor monitor in this.Monitors)
             this.ApplySettings(monitor, verboseLogging, isDeveloperMode);
 
+#if !SMAPI_NO_JIT
         this.ConsoleWriter.SetColors(colorSchemeId, colorSchemes);
+#endif
     }
 
     /****
@@ -114,6 +127,10 @@ internal class LogManager : IDisposable
     [SuppressMessage("ReSharper", "FunctionNeverReturns", Justification = "The thread is aborted when the game exits.")]
     public void RunConsoleInputLoop(CommandManager commandManager, Action reloadTranslations, Action<string> handleInput, Func<bool> continueWhile)
     {
+#if SMAPI_NO_JIT
+        // no terminal is available in no-JIT hosts; console commands are disabled by settings
+        this.Monitor.Log("Console input is not available in this host.", LogLevel.Debug);
+#else
         // prepare console
         this.Monitor.Log("Type 'help' for help, or 'help <cmd>' for a command's usage", LogLevel.Info);
         commandManager
@@ -141,6 +158,7 @@ internal class LogManager : IDisposable
         // keep console thread alive while the game is running
         while (continueWhile())
             Thread.Sleep(1000 / 10);
+#endif
     }
 
     /// <summary>Show a 'press any key to exit' message, and exit when they press a key.</summary>
@@ -156,9 +174,15 @@ internal class LogManager : IDisposable
     {
         if (showMessage)
             this.Monitor.Log("Game has ended. Press any key to exit.");
+#if SMAPI_NO_JIT
+        // return control to the embedded host instead of reading the console or terminating the process
+        this.Monitor.Log("Requesting host exit.", LogLevel.Debug);
+        PlatformHost.Current.Exit(0);
+#else
         Thread.Sleep(100);
         Console.ReadKey();
         Environment.Exit(0);
+#endif
     }
 
     /****
@@ -204,7 +228,9 @@ internal class LogManager : IDisposable
                     this.Monitor.Log("A new version of SMAPI was detected last time you played.", LogLevel.Error);
                     this.Monitor.Log($"You can update to {updateFound}: {url}.", LogLevel.Error);
                     this.Monitor.Log("Press any key to continue playing anyway. (This only appears when using a SMAPI beta.)", LogLevel.Info);
+#if !SMAPI_NO_JIT
                     Console.ReadKey();
+#endif
                 }
             }
             File.Delete(Constants.UpdateMarker);
@@ -216,7 +242,9 @@ internal class LogManager : IDisposable
             this.Monitor.Log("The game crashed last time you played. If it happens repeatedly, see 'get help' on https://smapi.io.", LogLevel.Error);
             this.Monitor.Log("If you ask for help, make sure to share your SMAPI log: https://smapi.io/log.", LogLevel.Error);
             this.Monitor.Log("Press any key to delete the crash data and continue playing.", LogLevel.Info);
+#if !SMAPI_NO_JIT
             Console.ReadKey();
+#endif
             File.Delete(Constants.FatalCrashLog);
             File.Delete(Constants.FatalCrashMarker);
         }

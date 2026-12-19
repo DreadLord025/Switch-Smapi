@@ -22,6 +22,7 @@ using Pathoschild.Http.Client;
 using StardewModdingAPI.Enums;
 using StardewModdingAPI.Events;
 using StardewModdingAPI.Framework.Content;
+using StardewModdingAPI.Hosting;
 using StardewModdingAPI.Framework.ContentManagers;
 using StardewModdingAPI.Framework.Deprecations;
 using StardewModdingAPI.Framework.Events;
@@ -54,7 +55,9 @@ using StardewValley.Objects;
 using StardewValley.SDKs;
 using xTile.Display;
 using LanguageCode = StardewValley.LocalizedContentManager.LanguageCode;
+#if !SMAPI_NO_JIT
 using MiniMonoModHotfix = MonoMod.Utils.MiniMonoModHotfix;
+#endif
 using PathUtilities = StardewModdingAPI.Toolkit.Utilities.PathUtilities;
 
 namespace StardewModdingAPI.Framework;
@@ -91,6 +94,9 @@ internal class SCore : IDisposable
 
     /// <summary>The SMAPI configuration settings.</summary>
     private SConfig Settings;
+
+    /// <summary>The static catalog of mods baked into a no-JIT host image, or <c>null</c> for the normal desktop mod-loading path.</summary>
+    private readonly IBakedModCatalog? ModCatalog;
 
     /****
     ** Higher-level components
@@ -182,9 +188,11 @@ internal class SCore : IDisposable
     /// <param name="modsPath">The path to search for mods.</param>
     /// <param name="writeToConsole">Whether to output log messages to the console.</param>
     /// <param name="overrideDeveloperMode">The override to apply for <see cref="SConfig.DeveloperMode"/>, or <c>null</c> to use the value from the settings file.</param>
-    public SCore(string modsPath, bool writeToConsole, bool? overrideDeveloperMode)
+    /// <param name="modCatalog">The static catalog of mods baked into a no-JIT host image, or <c>null</c> for the normal desktop mod-loading path.</param>
+    public SCore(string modsPath, bool writeToConsole, bool? overrideDeveloperMode, IBakedModCatalog? modCatalog = null)
     {
         SCore.Instance = this;
+        this.ModCatalog = modCatalog;
 
         // init paths
         this.VerifyPath(modsPath);
@@ -247,14 +255,18 @@ internal class SCore : IDisposable
             AppDomain.CurrentDomain.UnhandledException += (_, e) => this.Monitor.Log($"Critical app domain exception: {e.ExceptionObject}", LogLevel.Error);
 
             // add more lenient assembly resolver
+#if !SMAPI_NO_JIT
             AppDomain.CurrentDomain.AssemblyResolve += (_, e) => AssemblyLoader.ResolveAssembly(e.Name);
+#endif
 
             // hook locale event
             LocalizedContentManager.OnLanguageChange += _ => this.OnLocaleChanged();
 
             // check content integrity
             // we start this before initializing the game, in case content issues crash its initialization
+#if !SMAPI_NO_JIT
             Task.Run(this.LogContentIntegrityIssues);
+#endif
 
             // override game
             this.Multiplayer = new SMultiplayer(this.Monitor, this.EventManager, this.Toolkit.JsonHelper, this.ModRegistry, this.OnModMessageReceived, this.Settings.LogNetworkTraffic);
@@ -284,8 +296,10 @@ internal class SCore : IDisposable
             GameRunner.instance = this.Game;
 
             // fix Harmony for mods
+#if !SMAPI_NO_JIT
             if (this.Settings.FixHarmony)
                 MiniMonoModHotfix.Apply();
+#endif
 
             // set window titles
             this.UpdateWindowTitles();
@@ -331,6 +345,22 @@ internal class SCore : IDisposable
             this.Dispose(isError: true);
         }
     }
+
+#if SMAPI_NO_JIT
+    /// <summary>Launch SMAPI embedded in a no-JIT host using the given host integration and baked mod catalog.</summary>
+    /// <param name="host">The host integration (paths, logging, exit callback, optional input hooks).</param>
+    /// <param name="catalog">The static catalog of mods baked into the host image.</param>
+    /// <exception cref="ArgumentNullException">The <paramref name="host"/> or <paramref name="catalog"/> is <c>null</c>.</exception>
+    public static void RunEmbedded(IPlatformHost host, IBakedModCatalog catalog)
+    {
+        ArgumentNullException.ThrowIfNull(host);
+        ArgumentNullException.ThrowIfNull(catalog);
+
+        PlatformHost.Apply(host);
+        using SCore core = new(host.ModsPath, host.WriteToConsole, overrideDeveloperMode: null, modCatalog: catalog);
+        core.RunInteractively();
+    }
+#endif
 
     /// <summary>Get the core logger and monitor on behalf of the game.</summary>
     [SuppressMessage("ReSharper", "UnusedMember.Global", Justification = "Used via reflection")]
@@ -394,7 +424,13 @@ internal class SCore : IDisposable
 
         // end game with error code
         // This helps the OS decide whether to keep the window open (e.g. Windows may keep it open on error).
-        Environment.Exit(this.ExitState == ExitState.Crash ? 1 : 0);
+        int exitCode = this.ExitState == ExitState.Crash ? 1 : 0;
+#if SMAPI_NO_JIT
+        // return control to the embedded host/launcher instead of terminating the process
+        PlatformHost.Current.Exit(exitCode);
+#else
+        Environment.Exit(exitCode);
+#endif
     }
 
 
@@ -415,6 +451,9 @@ internal class SCore : IDisposable
 
         // load mod data
         ModToolkit toolkit = new();
+#if SMAPI_NO_JIT
+        ModDatabase modDatabase = this.LoadModDatabaseForNoJit(toolkit);
+#else
         ModDatabase modDatabase = toolkit.GetModDatabase(Constants.ApiMetadataPath);
 
         // load 'malicious mods' blacklist
@@ -456,12 +495,14 @@ internal class SCore : IDisposable
             if (foundMaliciousFiles)
                 this.LogManager.PressAnyKeyToExit();
         }
+#endif
 
         // load mods
         {
             this.Monitor.Log("Loading mod metadata...", LogLevel.Debug);
             ModResolver resolver = new();
 
+#if !SMAPI_NO_JIT
             // log loose files
             {
                 string[] looseFiles = new DirectoryInfo(this.ModsPath).GetFiles().Select(p => p.Name).ToArray();
@@ -478,6 +519,13 @@ internal class SCore : IDisposable
 
             // load manifests
             IModMetadata[] mods = resolver.ReadManifests(toolkit, this.ModsPath, modBlacklist, modDatabase, useCaseInsensitiveFilePaths: this.Settings.UseCaseInsensitivePaths).ToArray();
+#else
+            // load manifests from the bake-time catalog (no filesystem mod scan or runtime DLL loading)
+            IBakedModCatalog catalog = this.ModCatalog ?? throw new InvalidOperationException($"Can't load mods in this no-JIT build because no {nameof(IBakedModCatalog)} was provided to {nameof(SCore)}.");
+            this.Monitor.Log($"Using baked mod catalog ({catalog.Mods.Count} entr{(catalog.Mods.Count == 1 ? "y" : "ies")}).");
+            this.Monitor.Log(HarmonyPlanRegistry.GetSummary(), LogLevel.Info);
+            IModMetadata[] mods = this.ReadBakedModManifests(catalog, modDatabase);
+#endif
 
             // filter out ignored mods
             foreach (IModMetadata mod in mods.Where(p => p.IsIgnored))
@@ -485,7 +533,11 @@ internal class SCore : IDisposable
             mods = mods.Where(p => !p.IsIgnored).ToArray();
 
             // validate manifests
+#if SMAPI_NO_JIT
+            resolver.ValidateManifests(mods, Constants.ApiVersion, Constants.GameVersion, toolkit.GetUpdateUrl, getFileLookup: this.GetFileLookup, validateFilesExist: false);
+#else
             resolver.ValidateManifests(mods, Constants.ApiVersion, Constants.GameVersion, toolkit.GetUpdateUrl, getFileLookup: this.GetFileLookup);
+#endif
 
             // apply load order customizations
             if (this.Settings.ModsToLoadEarly.Any() || this.Settings.ModsToLoadLate.Any())
@@ -514,7 +566,9 @@ internal class SCore : IDisposable
             this.CheckForSoftwareConflicts();
 
             // check for updates
+#if !SMAPI_NO_JIT
             _ = this.CheckForUpdatesAsync(mods); // ignore task since the main thread doesn't need to wait for it
+#endif
 
             // register config menu with Generic Mod Config Menu
             if (this.Settings.EnableConfigMenu)
@@ -528,6 +582,10 @@ internal class SCore : IDisposable
     /// <summary>Raised after the game finishes initializing.</summary>
     private void OnGameInitialized()
     {
+#if SMAPI_NO_JIT
+        // no console input loop in an embedded host
+        this.Monitor.VerboseLog($"Game initialized (game running: {this.IsGameRunning}).");
+#else
         // start SMAPI console
         if (this.Settings.ListenForConsoleInput)
         {
@@ -540,6 +598,7 @@ internal class SCore : IDisposable
                 )
             ).Start();
         }
+#endif
     }
 
     /// <summary>Raised after an instance finishes loading its initial content.</summary>
@@ -590,11 +649,13 @@ internal class SCore : IDisposable
             /*********
             ** Prevent Harmony debug mode
             *********/
+#if !SMAPI_NO_JIT
             if (HarmonyLib.Harmony.DEBUG && this.Settings.SuppressHarmonyDebugMode)
             {
                 HarmonyLib.Harmony.DEBUG = false;
                 this.Monitor.LogOnce("A mod enabled Harmony debug mode, which impacts performance and creates a file on your desktop. SMAPI will try to keep it disabled. (You can allow debug mode by editing the smapi-internal/config.json file.)", LogLevel.Warn);
             }
+#endif
 
             /*********
             ** Parse commands
@@ -1412,7 +1473,13 @@ internal class SCore : IDisposable
         JsonSerializerSettings deserializerSettings = new() { NullValueHandling = NullValueHandling.Ignore };
 
         // load default settings
+#if SMAPI_NO_JIT
+        SConfig? settings = File.Exists(Constants.ApiConfigPath)
+            ? JsonConvert.DeserializeObject<SConfig>(File.ReadAllText(Constants.ApiConfigPath))
+            : SConfig.CreateNoJitDefaults();
+#else
         SConfig? settings = JsonConvert.DeserializeObject<SConfig>(File.ReadAllText(Constants.ApiConfigPath));
+#endif
         if (settings is null)
         {
             if (this.Settings is null)
@@ -1429,6 +1496,17 @@ internal class SCore : IDisposable
             JsonConvert.PopulateObject(File.ReadAllText(Constants.ApiModGroupConfigPath), settings, deserializerSettings);
         if (this.OverrideDeveloperMode.HasValue)
             settings.OverrideDeveloperMode(this.OverrideDeveloperMode.Value);
+#if SMAPI_NO_JIT
+        // force settings which require desktop runtime features unavailable in a no-JIT embedded host
+        settings.FixHarmony = false;
+        settings.CheckForUpdates = false;
+        settings.CheckForBlacklistUpdates = false;
+        settings.CheckContentIntegrity = false;
+        settings.ListenForConsoleInput = false;
+        settings.EnableConfigMenu = false;
+        settings.RewriteMods = false;
+        settings.ParanoidWarnings = false;
+#endif
 
         // apply
         this.Settings = settings;
@@ -1594,7 +1672,9 @@ internal class SCore : IDisposable
         if (Context.IsMultiplayer)
             suffix += $" [{(Context.IsMainPlayer ? "main player" : "farmhand")}]";
 
+#if !SMAPI_NO_JIT
         this.Game.Window.Title = gameTitle + suffix;
+#endif
         this.LogManager.SetConsoleTitle(consoleTitle + suffix);
     }
 
@@ -1939,7 +2019,11 @@ internal class SCore : IDisposable
         catch (Exception ex)
         {
             // note: this happens before this.Monitor is initialized
+#if SMAPI_NO_JIT
+            PlatformHost.Current.LogSink?.Invoke($"Couldn't create a path: {path}\n\n{ex.GetLogSummary()}");
+#else
             Console.WriteLine($"Couldn't create a path: {path}\n\n{ex.GetLogSummary()}");
+#endif
         }
     }
 
@@ -1954,10 +2038,21 @@ internal class SCore : IDisposable
 
         // load mods
         IList<IModMetadata> skippedMods = new List<IModMetadata>();
+        HashSet<string> suppressUpdateChecks = this.Settings.SuppressUpdateChecks;
+#if SMAPI_NO_JIT
+        IInterfaceProxyFactory noJitProxyFactory = new NoJitInterfaceProxyFactory(this.Monitor);
+        foreach (IModMetadata mod in mods)
+        {
+            if (!this.TryLoadMod(mod, mods, assemblyLoader: null, noJitProxyFactory, jsonHelper, contentCore, modDatabase, suppressUpdateChecks, out ModFailReason? failReason, out string? errorPhrase, out string? errorDetails))
+            {
+                mod.SetStatus(ModMetadataStatus.Failed, failReason.Value, errorPhrase, errorDetails);
+                skippedMods.Add(mod);
+            }
+        }
+#else
         using (AssemblyLoader modAssemblyLoader = new(Constants.Platform, this.Monitor, this.Settings.ParanoidWarnings, this.Settings.RewriteMods, this.Settings.LogTechnicalDetailsForBrokenMods))
         {
             // init
-            HashSet<string> suppressUpdateChecks = this.Settings.SuppressUpdateChecks;
             IInterfaceProxyFactory proxyFactory = new InterfaceProxyFactory();
 
             // load mods
@@ -1970,6 +2065,7 @@ internal class SCore : IDisposable
                 }
             }
         }
+#endif
 
         IModMetadata[] loaded = this.ModRegistry.GetAll().ToArray();
         IModMetadata[] loadedContentPacks = loaded.Where(p => p.IsContentPack).ToArray();
@@ -2040,7 +2136,7 @@ internal class SCore : IDisposable
     /// <summary>Load a given mod.</summary>
     /// <param name="mod">The mod to load.</param>
     /// <param name="mods">The mods being loaded.</param>
-    /// <param name="assemblyLoader">Preprocesses and loads mod assemblies.</param>
+    /// <param name="assemblyLoader">Preprocesses and loads mod assemblies, or <c>null</c> in no-JIT builds where mods come from the baked mod catalog.</param>
     /// <param name="proxyFactory">Generates proxy classes to access mod APIs through an arbitrary interface.</param>
     /// <param name="jsonHelper">The JSON helper with which to read mods' JSON files.</param>
     /// <param name="contentCore">The content manager to use for mod content.</param>
@@ -2050,7 +2146,7 @@ internal class SCore : IDisposable
     /// <param name="errorReasonPhrase">The user-facing reason phrase explaining why the mod couldn't be loaded (if applicable).</param>
     /// <param name="errorDetails">More detailed info about the error intended for developers (if any).</param>
     /// <returns>Returns whether the mod was successfully loaded.</returns>
-    private bool TryLoadMod(IModMetadata mod, IModMetadata[] mods, AssemblyLoader assemblyLoader, IInterfaceProxyFactory proxyFactory, JsonHelper jsonHelper, ContentCoordinator contentCore, ModDatabase modDatabase, HashSet<string> suppressUpdateChecks, [NotNullWhen(false)] out ModFailReason? failReason, out string? errorReasonPhrase, out string? errorDetails)
+    private bool TryLoadMod(IModMetadata mod, IModMetadata[] mods, AssemblyLoader? assemblyLoader, IInterfaceProxyFactory proxyFactory, JsonHelper jsonHelper, ContentCoordinator contentCore, ModDatabase modDatabase, HashSet<string> suppressUpdateChecks, [NotNullWhen(false)] out ModFailReason? failReason, out string? errorReasonPhrase, out string? errorDetails)
     {
         errorDetails = null;
 
@@ -2070,7 +2166,11 @@ internal class SCore : IDisposable
                 this.Monitor.Log($"   {mod.DisplayName} (from {relativePath}, ID: {manifest?.UniqueID}) [content pack]...");
             else if (manifest?.EntryDll != null)
             {
+#if SMAPI_NO_JIT
+                string? assemblyVersion = this.ModCatalog?.GetEntry(manifest.UniqueID)?.ModType?.Assembly.GetName().Version?.ToString();
+#else
                 this.TryGetAssemblyVersion(assemblyFile?.FullName, out string? assemblyVersion);
+#endif
                 this.Monitor.Log($"   {mod.DisplayName} (from {relativePath}{Path.DirectorySeparatorChar}{manifest.EntryDll}, ID: {manifest.UniqueID}, assembly version: {assemblyVersion ?? "<unknown>"})..."); // don't use Path.Combine here, since EntryDLL might not be valid
             }
             else
@@ -2131,10 +2231,23 @@ internal class SCore : IDisposable
         else
         {
             // load mod
+#if SMAPI_NO_JIT
+            BakedModEntry? bakedEntry = this.ModCatalog?.GetEntry(manifest.UniqueID);
+            if (bakedEntry?.ModType is null)
+            {
+                errorReasonPhrase = "it isn't included in the baked mod catalog for this no-JIT build.";
+                errorDetails = $"No baked entry with an AOT-compiled '{nameof(Mod)}' type was found for mod ID '{manifest.UniqueID}'.";
+                failReason = ModFailReason.LoadFailed;
+                return false;
+            }
+
+            Assembly modAssembly = bakedEntry.ModType.Assembly;
+            this.ModRegistry.TrackAssemblies(mod, modAssembly);
+#else
             Assembly modAssembly;
             try
             {
-                modAssembly = assemblyLoader.Load(mod, assemblyFile!, assumeCompatible: mod.DataRecord?.Status == ModStatus.AssumeCompatible);
+                modAssembly = assemblyLoader!.Load(mod, assemblyFile!, assumeCompatible: mod.DataRecord?.Status == ModStatus.AssumeCompatible);
                 this.ModRegistry.TrackAssemblies(mod, modAssembly);
             }
             catch (IncompatibleInstructionException) // details already in trace logs
@@ -2160,6 +2273,7 @@ internal class SCore : IDisposable
                 failReason = ModFailReason.LoadFailed;
                 return false;
             }
+#endif
 
             // initialize mod
             try
@@ -2300,7 +2414,40 @@ internal class SCore : IDisposable
     private bool TryLoadModEntry(IModMetadata metadata, Assembly modAssembly, [NotNullWhen(true)] out Mod? mod, [NotNullWhen(false)] out string? error)
     {
         mod = null;
+#if SMAPI_NO_JIT
+        // use the AOT-compiled entry type from the baked catalog instead of scanning the assembly
+        Type? modType = metadata.HasId() ? this.ModCatalog?.GetEntry(metadata.Manifest.UniqueID)?.ModType : null;
+        if (modType is null)
+        {
+            error = $"its entry class isn't included in the baked mod catalog.";
+            return false;
+        }
+        if (!typeof(Mod).IsAssignableFrom(modType) || modType.IsAbstract)
+        {
+            error = $"its baked entry type '{modType.FullName}' isn't a concrete '{nameof(Mod)}' subclass.";
+            return false;
+        }
 
+        // get implementation
+        Context.HeuristicModsRunningCode.Push(metadata);
+        try
+        {
+            mod = (Mod?)Activator.CreateInstance(modType);
+        }
+        finally
+        {
+            Context.HeuristicModsRunningCode.TryPop(out _);
+        }
+
+        if (mod == null)
+        {
+            error = "its entry class couldn't be instantiated.";
+            return false;
+        }
+
+        error = null;
+        return true;
+#else
         // find type
         TypeInfo[] modEntries = modAssembly.DefinedTypes.Where(type => typeof(Mod).IsAssignableFrom(type) && !type.IsAbstract).Take(2).ToArray();
         if (modEntries.Length == 0)
@@ -2333,6 +2480,7 @@ internal class SCore : IDisposable
 
         error = null;
         return true;
+#endif
     }
 
     /// <summary>Reload translations for all mods.</summary>
@@ -2604,6 +2752,49 @@ internal class SCore : IDisposable
 
         return null;
     }
+
+
+#if SMAPI_NO_JIT
+    /// <summary>Load SMAPI's internal mod metadata database, falling back to an empty database if the file isn't present on the host.</summary>
+    /// <param name="toolkit">The mod toolkit.</param>
+    private ModDatabase LoadModDatabaseForNoJit(ModToolkit toolkit)
+    {
+        try
+        {
+            if (File.Exists(Constants.ApiMetadataPath))
+                return toolkit.GetModDatabase(Constants.ApiMetadataPath);
+        }
+        catch (Exception ex)
+        {
+            this.Monitor.Log($"Couldn't load SMAPI's internal metadata file; continuing without compatibility records. Technical details: {ex.GetLogSummary()}", LogLevel.Warn);
+            return new ModDatabase();
+        }
+
+        this.Monitor.Log("SMAPI's internal metadata file isn't present on this host; continuing without compatibility records.", LogLevel.Debug);
+        return new ModDatabase();
+    }
+
+    /// <summary>Build mod metadata from the bake-time catalog instead of scanning the mods folder and loading DLLs.</summary>
+    /// <param name="catalog">The baked mod catalog.</param>
+    /// <param name="modDatabase">Handles access to SMAPI's internal mod metadata list.</param>
+    private IModMetadata[] ReadBakedModManifests(IBakedModCatalog catalog, ModDatabase modDatabase)
+    {
+        List<IModMetadata> mods = new();
+
+        foreach (BakedModEntry entry in catalog.Mods)
+        {
+            IManifest manifest = entry.Manifest;
+            ModDataRecordVersionedFields? dataRecord = modDatabase.Get(manifest.UniqueID)?.GetVersionedFields(manifest);
+            if (dataRecord?.UpdateKey is not null && manifest is StardewModdingAPI.Toolkit.Serialization.Models.Manifest toolkitManifest)
+                toolkitManifest.OverrideUpdateKeys(dataRecord.UpdateKey);
+
+            string displayName = !string.IsNullOrWhiteSpace(manifest.Name) ? manifest.Name : manifest.UniqueID;
+            mods.Add(new ModMetadata(displayName, entry.DirectoryPath, Constants.ModsPath, manifest, dataRecord, isIgnored: false));
+        }
+
+        return mods.ToArray();
+    }
+#endif
 
 
     /*********

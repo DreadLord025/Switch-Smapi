@@ -13,11 +13,16 @@ internal class ReflectedProperty<TValue> : IReflectedProperty<TValue>
     /// <summary>The display name shown in error messages.</summary>
     private readonly string DisplayName;
 
+#if !SMAPI_NO_JIT
     /// <summary>The underlying property getter.</summary>
     private readonly Func<TValue>? GetMethod;
 
     /// <summary>The underlying property setter.</summary>
     private readonly Action<TValue>? SetMethod;
+#endif
+
+    /// <summary>The target object instance for the property, or <c>null</c> for a static property (used by the reflection fallback).</summary>
+    private readonly object? Target;
 
 
     /*********
@@ -54,22 +59,51 @@ internal class ReflectedProperty<TValue> : IReflectedProperty<TValue>
 
         this.DisplayName = $"{parentType.FullName}::{property.Name}";
         this.PropertyInfo = property;
+        this.Target = obj;
 
+#if !SMAPI_NO_JIT
+        // prefer strongly-typed delegates where supported; fall back to PropertyInfo reflection if
+        // a delegate can't be created (for example inherited or value-type edge cases under AOT)
         if (this.PropertyInfo.GetMethod != null)
-            this.GetMethod = (Func<TValue>)Delegate.CreateDelegate(typeof(Func<TValue>), obj, this.PropertyInfo.GetMethod);
+        {
+            try
+            {
+                this.GetMethod = (Func<TValue>)Delegate.CreateDelegate(typeof(Func<TValue>), obj, this.PropertyInfo.GetMethod);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+            {
+                this.GetMethod = null;
+            }
+        }
         if (this.PropertyInfo.SetMethod != null)
-            this.SetMethod = (Action<TValue>)Delegate.CreateDelegate(typeof(Action<TValue>), obj, this.PropertyInfo.SetMethod);
+        {
+            try
+            {
+                this.SetMethod = (Action<TValue>)Delegate.CreateDelegate(typeof(Action<TValue>), obj, this.PropertyInfo.SetMethod);
+            }
+            catch (Exception ex) when (ex is ArgumentException or NotSupportedException)
+            {
+                this.SetMethod = null;
+            }
+        }
+#endif
     }
 
     /// <inheritdoc />
     public TValue GetValue()
     {
-        if (this.GetMethod == null)
+        if (this.PropertyInfo.GetMethod == null)
             throw new InvalidOperationException($"The {this.DisplayName} property has no get method.");
 
         try
         {
-            return this.GetMethod();
+#if !SMAPI_NO_JIT
+            return this.GetMethod != null
+                ? this.GetMethod()
+                : (TValue)this.PropertyInfo.GetValue(this.PropertyInfo.GetMethod.IsStatic ? null : this.Target)!;
+#else
+            return (TValue)this.PropertyInfo.GetValue(this.PropertyInfo.GetMethod.IsStatic ? null : this.Target)!;
+#endif
         }
         catch (InvalidCastException)
         {
@@ -84,12 +118,19 @@ internal class ReflectedProperty<TValue> : IReflectedProperty<TValue>
     /// <inheritdoc />
     public void SetValue(TValue value)
     {
-        if (this.SetMethod == null)
+        if (this.PropertyInfo.SetMethod == null)
             throw new InvalidOperationException($"The {this.DisplayName} property has no set method.");
 
         try
         {
-            this.SetMethod(value);
+#if !SMAPI_NO_JIT
+            if (this.SetMethod != null)
+                this.SetMethod(value);
+            else
+                this.PropertyInfo.SetValue(this.PropertyInfo.SetMethod.IsStatic ? null : this.Target, value);
+#else
+            this.PropertyInfo.SetValue(this.PropertyInfo.SetMethod.IsStatic ? null : this.Target, value);
+#endif
         }
         catch (InvalidCastException)
         {

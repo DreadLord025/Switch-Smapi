@@ -90,6 +90,39 @@ internal class SConfig
     /// <summary>Whether to apply fixes to Harmony so it works with Stardew Valley.</summary>
     public bool FixHarmony { get; set; }
 
+#if SMAPI_NO_JIT
+    /// <summary>Create the default settings used when no <c>config.json</c> is available in a no-JIT host.</summary>
+    /// <remarks>All settings incompatible with an AOT-only embedded host (Harmony fix, updates, console input, runtime mod rewriting and config menu) are disabled.</remarks>
+    public static SConfig CreateNoJitDefaults()
+    {
+        return new SConfig(
+            developerMode: false,
+            checkForUpdates: false,
+            checkForBlacklistUpdates: false,
+            checkContentIntegrity: false,
+            listenForConsoleInput: false,
+            paranoidWarnings: false,
+            useBetaChannel: false,
+            gitHubProjectName: "Pathoschild/SMAPI",
+            webApiBaseUrl: "https://smapi.io/api/",
+            blacklistUrl: "https://smapi.io/SMAPI.blacklist.json",
+            verboseLogging: null,
+            rewriteMods: false,
+            enableConfigMenu: false,
+            fixHarmony: false,
+            useCaseInsensitivePaths: false,
+            logNetworkTraffic: false,
+            logTechnicalDetailsForBrokenMods: false,
+            consoleColorScheme: MonitorColorScheme.None,
+            consoleColorSchemes: null,
+            suppressHarmonyDebugMode: true,
+            suppressUpdateChecks: null,
+            modsToLoadEarly: null,
+            modsToLoadLate: null
+        );
+    }
+#endif
+
     /// <summary>Whether to make SMAPI file APIs case-insensitive, even on Linux.</summary>
     public bool UseCaseInsensitivePaths { get; set; }
 

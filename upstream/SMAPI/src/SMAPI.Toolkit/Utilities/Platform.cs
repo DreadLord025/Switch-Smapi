@@ -13,5 +13,8 @@ public enum Platform
     Mac,
 
     /// <summary>The Windows version of the game.</summary>
-    Windows
+    Windows,
+
+    /// <summary>The Nintendo Switch homebrew (AOT / no-JIT) build. Appended to keep the existing numeric values stable.</summary>
+    Switch = 4
 }

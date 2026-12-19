@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Runtime.CompilerServices;
 using StardewModdingAPI.Framework.Logging;
+using StardewModdingAPI.Hosting;
 using StardewModdingAPI.Internal.ConsoleWriting;
 
 namespace StardewModdingAPI.Framework;
@@ -123,9 +124,14 @@ internal class Monitor : IMonitor
     /// <summary>Write a newline to the console and log file.</summary>
     internal void Newline()
     {
+#if !SMAPI_NO_JIT
         if (this.WriteToConsole)
             Console.WriteLine();
+#endif
         this.LogFile.WriteLine("");
+#if SMAPI_NO_JIT
+        PlatformHost.Current.LogSink?.Invoke("");
+#endif
     }
 
     /// <summary>Log a fatal error message.</summary>
@@ -165,6 +171,10 @@ internal class Monitor : IMonitor
 
         // write to log file
         this.LogFile.WriteLine(fullMessage);
+#if SMAPI_NO_JIT
+        // mirror to the optional host log sink
+        PlatformHost.Current.LogSink?.Invoke(fullMessage);
+#endif
     }
 
     /// <summary>Generate a message prefix for the current time.</summary>

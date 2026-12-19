@@ -1,3 +1,4 @@
+#if !SMAPI_NO_JIT
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -265,3 +266,4 @@ internal class Program
         Environment.Exit(0);
     }
 }
+#endif

@@ -49,8 +49,10 @@ internal abstract class BaseContentManager : LocalizedContentManager, IContentMa
     /// <remarks>This should be kept empty to avoid keeping disposable assets referenced forever, which prevents garbage collection when they're unused. Disposable assets are tracked by <see cref="Disposables"/> instead, which avoids a hard reference.</remarks>
     private readonly List<IDisposable> BaseDisposableReferences;
 
+#if !SMAPI_NO_JIT
     /// <summary>A cache of proxy wrappers for the <see cref="ContentManager.Load{T}"/> method.</summary>
     private readonly Dictionary<Type, object> BaseLoadProxyCache = new();
+#endif
 
     /// <summary>Whether to check the game folder in the base <see cref="DoesAssetExist{T}(IAssetName)"/> implementation.</summary>
     protected bool CheckGameFolderForAssetExists;
@@ -321,6 +323,22 @@ internal abstract class BaseContentManager : LocalizedContentManager, IContentMa
     /// <param name="useCache">Whether to read/write the loaded asset to the asset cache.</param>
     protected virtual T RawLoad<T>(IAssetName assetName, bool useCache)
     {
+#if SMAPI_NO_JIT
+        // AOT-safe equivalent of ContentManager.Load<T>(assetName):
+        // no MakeGenericMethod/GetFunctionPointer/delegate-from-pointer proxy.
+        if (useCache)
+        {
+            string cacheKey = assetName.Name.Replace('\\', '/');
+            if (this.LoadedAssets.TryGetValue(cacheKey, out object? cached) && cached is T cachedValue)
+                return cachedValue;
+
+            T value = this.ReadAsset<T>(assetName.Name, recordDisposableObject: null);
+            this.LoadedAssets[cacheKey] = value;
+            return value;
+        }
+
+        return this.ReadAsset<T>(assetName.Name, disposable => this.Disposables.Add(new WeakReference<IDisposable>(disposable)));
+#else
         if (useCache)
         {
             if (!this.BaseLoadProxyCache.TryGetValue(typeof(T), out object? cacheEntry))
@@ -337,6 +355,7 @@ internal abstract class BaseContentManager : LocalizedContentManager, IContentMa
         }
 
         return this.ReadAsset<T>(assetName.Name, disposable => this.Disposables.Add(new WeakReference<IDisposable>(disposable)));
+#endif
     }
 
     /// <summary>Add tracking data to an asset and add it to the cache.</summary>

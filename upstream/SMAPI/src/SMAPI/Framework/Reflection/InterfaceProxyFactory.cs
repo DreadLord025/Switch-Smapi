@@ -1,3 +1,4 @@
+#if !SMAPI_NO_JIT
 using System.Reflection;
 using System.Reflection.Emit;
 using Nanoray.Pintail;
@@ -35,3 +36,4 @@ internal class InterfaceProxyFactory : IInterfaceProxyFactory
         return this.ProxyManager.ObtainProxy<string, TInterface>(instance, targetContext: targetModId, proxyContext: sourceModId);
     }
 }
+#endif
