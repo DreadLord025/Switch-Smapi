@@ -59,6 +59,15 @@ internal class ContentCoordinator : IDisposable
     /// <summary>Get the load/edit operations to apply to an asset by querying registered <see cref="IContentEvents.AssetRequested"/> event handlers.</summary>
     private readonly Func<IAssetInfo, AssetOperationGroup?> RequestAssetOperations;
 
+    /// <summary>Get whether any mod is listening to <see cref="IContentEvents.AssetReady"/>.</summary>
+    private readonly Func<bool> HasAssetReadyListeners;
+
+    /// <summary>The asset names which were loaded with mod load/edit operations applied (normalized cache keys).</summary>
+    private readonly HashSet<string> AssetsLoadedWithModEdits = new(StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Whether an <see cref="IContentEvents.AssetReady"/> handler was raised since the game started, so a mod may have modified a cached asset in place.</summary>
+    private bool AssetReadyWasUsed;
+
     /// <summary>The loaded content managers (including the <see cref="MainContentManager"/>).</summary>
     private readonly List<IContentManager> ContentManagers = [];
 
@@ -115,7 +124,8 @@ internal class ContentCoordinator : IDisposable
     /// <param name="getFileLookup">Get a file lookup for the given directory.</param>
     /// <param name="onAssetsInvalidated">A callback to invoke when any asset names have been invalidated from the cache.</param>
     /// <param name="requestAssetOperations">Get the load/edit operations to apply to an asset by querying registered <see cref="IContentEvents.AssetRequested"/> event handlers.</param>
-    public ContentCoordinator(IServiceProvider serviceProvider, string rootDirectory, CultureInfo currentCulture, IMonitor monitor, Multiplayer multiplayer, Reflector reflection, JsonHelper jsonHelper, Action onLoadingFirstAsset, Action<BaseContentManager, IAssetName> onAssetLoaded, Func<string, IFileLookup> getFileLookup, Action<IList<IAssetName>> onAssetsInvalidated, Func<IAssetInfo, AssetOperationGroup?> requestAssetOperations)
+    /// <param name="hasAssetReadyListeners">Get whether any mod is listening to <see cref="IContentEvents.AssetReady"/>.</param>
+    public ContentCoordinator(IServiceProvider serviceProvider, string rootDirectory, CultureInfo currentCulture, IMonitor monitor, Multiplayer multiplayer, Reflector reflection, JsonHelper jsonHelper, Action onLoadingFirstAsset, Action<BaseContentManager, IAssetName> onAssetLoaded, Func<string, IFileLookup> getFileLookup, Action<IList<IAssetName>> onAssetsInvalidated, Func<IAssetInfo, AssetOperationGroup?> requestAssetOperations, Func<bool> hasAssetReadyListeners)
     {
         this.GetFileLookup = getFileLookup;
         this.Monitor = monitor ?? throw new ArgumentNullException(nameof(monitor));
@@ -125,6 +135,7 @@ internal class ContentCoordinator : IDisposable
         this.OnAssetLoaded = onAssetLoaded;
         this.OnAssetsInvalidated = onAssetsInvalidated;
         this.RequestAssetOperations = requestAssetOperations;
+        this.HasAssetReadyListeners = hasAssetReadyListeners;
         this.FullRootDirectory = Path.Combine(Constants.GamePath, rootDirectory);
         this.ContentManagers.Add(
             this.MainContentManager = new GameContentManager(
@@ -156,7 +167,7 @@ internal class ContentCoordinator : IDisposable
         this.ContentManagers.Add(contentManagerForAssetPropagation);
 
         this.VanillaContentManager = new LocalizedContentManager(serviceProvider, rootDirectory);
-        this.CoreAssets = new CoreAssetPropagator(this.MainContentManager, contentManagerForAssetPropagation, this.Monitor, multiplayer, reflection, name => this.ParseAssetName(name, allowLocales: true));
+        this.CoreAssets = new CoreAssetPropagator(this.MainContentManager, contentManagerForAssetPropagation, this.Monitor, multiplayer, reflection, name => this.ParseAssetName(name, allowLocales: true), this);
         this.LocaleCodes = new Lazy<Dictionary<string, LocalizedContentManager.LanguageCode>>(() => this.GetLocaleCodes(customLanguages: []));
     }
 
@@ -465,7 +476,7 @@ internal class ContentCoordinator : IDisposable
                 string FormatKeyList(IEnumerable<IAssetName> keys) => string.Join(", ", keys.Select(p => p.Name).OrderBy(p => p, StringComparer.OrdinalIgnoreCase));
 
                 report.AppendLine($"Invalidated {invalidatedKeys.Length} asset names ({FormatKeyList(invalidatedKeys)}).");
-                report.AppendLine(propagated.Count > 0
+                report.AppendLine(propagatedKeys.Length > 0
                     ? $"Propagated {propagatedKeys.Length} core assets ({FormatKeyList(propagatedKeys)})."
                     : "Propagated 0 core assets."
                 );
@@ -488,6 +499,32 @@ internal class ContentCoordinator : IDisposable
             info.Name,
             () => this.RequestAssetOperations(info)
         );
+    }
+
+    /// <summary>Track that an asset was loaded with mod load/edit operations applied.</summary>
+    /// <param name="assetName">The asset name that was loaded.</param>
+    public void TrackAssetLoadedWithModEdits(IAssetName assetName)
+    {
+        this.AssetsLoadedWithModEdits.Add(assetName.Name);
+    }
+
+    /// <summary>Get whether an asset was previously loaded with mod load/edit operations applied.</summary>
+    /// <param name="assetName">The asset name to check.</param>
+    public bool WasAssetLoadedWithModEdits(IAssetName assetName)
+    {
+        return this.AssetsLoadedWithModEdits.Contains(assetName.Name);
+    }
+
+    /// <summary>Track that an <see cref="IContentEvents.AssetReady"/> handler was raised.</summary>
+    public void MarkAssetReadyUsed()
+    {
+        this.AssetReadyWasUsed = true;
+    }
+
+    /// <summary>Get whether an <see cref="IContentEvents.AssetReady"/> handler may have modified a cached asset in place.</summary>
+    public bool WasAssetReadyUsed()
+    {
+        return this.AssetReadyWasUsed || this.HasAssetReadyListeners();
     }
 
     /// <summary>Get all loaded instances of an asset name.</summary>

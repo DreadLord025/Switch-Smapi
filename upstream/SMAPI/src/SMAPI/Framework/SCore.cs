@@ -1454,7 +1454,10 @@ internal class SCore : IDisposable
     private void OnAssetLoaded(IContentManager contentManager, IAssetName assetName)
     {
         if (this.EventManager.AssetReady.HasListeners)
+        {
+            this.ContentCore.MarkAssetReadyUsed();
             this.EventManager.AssetReady.Raise(new AssetReadyEventArgs(assetName, assetName.GetBaseAssetName()));
+        }
     }
 
     /// <summary>A callback invoked after assets have been invalidated from the content cache.</summary>
@@ -1633,7 +1636,8 @@ internal class SCore : IDisposable
                 onAssetLoaded: this.OnAssetLoaded,
                 onAssetsInvalidated: this.OnAssetsInvalidated,
                 getFileLookup: this.GetFileLookup,
-                requestAssetOperations: this.RequestAssetOperations
+                requestAssetOperations: this.RequestAssetOperations,
+                hasAssetReadyListeners: () => this.EventManager.AssetReady.HasListeners
             );
             if (this.ContentCore.Language != this.Translator.LocaleEnum)
                 this.Translator.SetLocale(this.ContentCore.GetLocale(), this.ContentCore.Language);

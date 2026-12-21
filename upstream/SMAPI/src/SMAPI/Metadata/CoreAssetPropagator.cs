@@ -5,6 +5,8 @@ using System.IO;
 using System.Linq;
 using Microsoft.Xna.Framework;
 using Microsoft.Xna.Framework.Graphics;
+using StardewModdingAPI.Framework;
+using StardewModdingAPI.Framework.Content;
 using StardewModdingAPI.Framework.ContentManagers;
 using StardewModdingAPI.Framework.Reflection;
 using StardewModdingAPI.Framework.Utilities;
@@ -45,6 +47,9 @@ internal class CoreAssetPropagator
     /// <summary>Parse a raw asset name.</summary>
     private readonly Func<string, IAssetName> ParseAssetName;
 
+    /// <summary>The central logic for content managers and asset operations.</summary>
+    private readonly ContentCoordinator Coordinator;
+
     /// <summary>A cache of world data fetched for the current tick.</summary>
     private readonly TickCacheDictionary<string> WorldCache = new();
 
@@ -59,7 +64,8 @@ internal class CoreAssetPropagator
     /// <param name="multiplayer">The multiplayer instance whose map cache to update.</param>
     /// <param name="reflection">Simplifies access to private code.</param>
     /// <param name="parseAssetName">Parse a raw asset name.</param>
-    public CoreAssetPropagator(LocalizedContentManager mainContent, GameContentManagerForAssetPropagation disposableContent, IMonitor monitor, Multiplayer multiplayer, Reflector reflection, Func<string, IAssetName> parseAssetName)
+    /// <param name="coordinator">The central logic for content managers and asset operations.</param>
+    public CoreAssetPropagator(LocalizedContentManager mainContent, GameContentManagerForAssetPropagation disposableContent, IMonitor monitor, Multiplayer multiplayer, Reflector reflection, Func<string, IAssetName> parseAssetName, ContentCoordinator coordinator)
     {
         this.MainContentManager = mainContent;
         this.DisposableContentManager = disposableContent;
@@ -67,6 +73,7 @@ internal class CoreAssetPropagator
         this.Multiplayer = multiplayer;
         this.Reflection = reflection;
         this.ParseAssetName = parseAssetName;
+        this.Coordinator = coordinator;
     }
 
     /// <summary>Reload one of the game's core assets (if applicable).</summary>
@@ -92,20 +99,24 @@ internal class CoreAssetPropagator
 
                 try
                 {
-                    // image
-                    if (imageType.IsAssignableFrom(assetType))
-                        changed = this.PropagateTexture(assetName, contentManagers, ignoreWorld);
-
-                    // map
-                    else if (assetType == mapType)
+                    // skip assets which can't have been changed by mods, so propagating them would just reload vanilla data
+                    if (this.ShouldPropagate(assetName, assetType))
                     {
-                        changed = this.PropagateMap(assetName, ref spouseRoomMapPathCache, ignoreWorld, out bool curChangedMapRoutes);
-                        changedWarpRoutes |= curChangedMapRoutes;
-                    }
+                        // image
+                        if (imageType.IsAssignableFrom(assetType))
+                            changed = this.PropagateTexture(assetName, contentManagers, ignoreWorld);
 
-                    // any other type
-                    else
-                        changed = this.PropagateOther(assetName, ignoreWorld);
+                        // map
+                        else if (assetType == mapType)
+                        {
+                            changed = this.PropagateMap(assetName, ref spouseRoomMapPathCache, ignoreWorld, out bool curChangedMapRoutes);
+                            changedWarpRoutes |= curChangedMapRoutes;
+                        }
+
+                        // any other type
+                        else
+                            changed = this.PropagateOther(assetName, ignoreWorld);
+                    }
                 }
                 catch (Exception ex)
                 {
@@ -125,6 +136,76 @@ internal class CoreAssetPropagator
     /*********
     ** Private methods
     *********/
+    /// <summary>Get whether an invalidated asset needs to be propagated to the game state.</summary>
+    /// <param name="assetName">The asset name that changed.</param>
+    /// <param name="assetType">The asset type that changed.</param>
+    /// <returns>Returns whether a mod could have changed the asset, so it should be propagated; false means the cached copy and a fresh load are both unmodified vanilla.</returns>
+    private bool ShouldPropagate(IAssetName assetName, Type assetType)
+    {
+        LocalizedContentManager.LanguageCode currentLanguage = LocalizedContentManager.CurrentLanguageCode;
+
+        return CanPropagateChanges(
+            assetName: assetName,
+            assetType: assetType,
+            currentLanguage: currentLanguage,
+            currentLocale: this.DisposableContentManager.GetLocale(currentLanguage),
+            wasLoadedWithModEdits: this.Coordinator.WasAssetLoadedWithModEdits(assetName),
+            wasAssetReadyUsed: this.Coordinator.WasAssetReadyUsed(),
+            hasAssetRequestOperations: this.HasAssetRequestOperations
+        );
+    }
+
+    /// <summary>Get whether an invalidated asset needs to be propagated to the game state.</summary>
+    /// <param name="assetName">The asset name that changed.</param>
+    /// <param name="assetType">The asset type that changed.</param>
+    /// <param name="currentLanguage">The current content language.</param>
+    /// <param name="currentLocale">The locale code for the current content language (like <c>ru-RU</c>).</param>
+    /// <param name="wasLoadedWithModEdits">Whether the cached asset was loaded with mod load/edit operations applied.</param>
+    /// <param name="wasAssetReadyUsed">Whether an <c>AssetReady</c> handler exists or was raised, so a mod may have modified a cached asset in place.</param>
+    /// <param name="hasAssetRequestOperations">Get whether a mod currently registers load/edit operations for an asset.</param>
+    /// <remarks>
+    /// Asset propagation reloads the asset and copies it into the game state (for textures, a full GPU readback + upload).
+    /// When no mod can have changed the asset, that work only replaces vanilla with identical vanilla, which is very expensive
+    /// on slow hardware (e.g. returning to the title screen in a non-English locale invalidates every cached texture).
+    /// </remarks>
+    internal static bool CanPropagateChanges(IAssetName assetName, Type assetType, LocalizedContentManager.LanguageCode currentLanguage, string currentLocale, bool wasLoadedWithModEdits, bool wasAssetReadyUsed, Func<IAssetName, Type, bool> hasAssetRequestOperations)
+    {
+        // mods using AssetReady can change any asset in place, so a fresh load may differ
+        if (wasAssetReadyUsed)
+            return true;
+
+        // a mod loaded/edited the asset when it was cached, so it may need to be restored or re-edited
+        if (wasLoadedWithModEdits)
+            return true;
+
+        // a mod currently loads/edits the asset
+        if (hasAssetRequestOperations(assetName, assetType))
+            return true;
+
+        // non-localized assets may be replaced by a localized or '_international' variant when reloaded
+        if (assetName.LocaleCode is null && currentLanguage != LocalizedContentManager.LanguageCode.en)
+        {
+            IAssetName localizedName = new AssetName(assetName.BaseName, currentLocale, currentLanguage);
+            if (hasAssetRequestOperations(localizedName, assetType))
+                return true;
+
+            IAssetName internationalName = new AssetName(assetName.BaseName + "_international", null, null);
+            if (hasAssetRequestOperations(internationalName, assetType))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>Get whether a mod currently registers load/edit operations for an asset.</summary>
+    /// <param name="assetName">The asset name to check.</param>
+    /// <param name="assetType">The asset type to check.</param>
+    private bool HasAssetRequestOperations(IAssetName assetName, Type assetType)
+    {
+        IAssetInfo info = new AssetInfo(assetName.LocaleCode, assetName, assetType, this.DisposableContentManager.AssertAndNormalizeAssetName);
+        return this.Coordinator.GetAssetOperations(info) is not null;
+    }
+
     /// <summary>Propagate changes to a map asset.</summary>
     /// <param name="assetName">The asset name that changed.</param>
     /// <param name="spouseRoomMapPathCache">A cache of spouse room map path lookups by farmhouse or cabin instance. This will be created the first time it's needed.</param>

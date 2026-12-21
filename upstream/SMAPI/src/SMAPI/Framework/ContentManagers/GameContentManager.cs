@@ -126,6 +126,8 @@ internal class GameContentManager : BaseContentManager
             {
                 IAssetInfo info = new AssetInfo(assetName.LocaleCode, assetName, typeof(T), this.AssertAndNormalizeAssetName);
                 AssetOperationGroup? operations = this.Coordinator.GetAssetOperations(info);
+                if (operations is not null)
+                    this.Coordinator.TrackAssetLoadedWithModEdits(assetName);
                 IAssetData asset =
                     this.ApplyLoader<T>(info, operations?.LoadOperations)
                     ?? new AssetDataForObject(info, this.RawLoad<T>(assetName, useCache), this.AssertAndNormalizeAssetName, this.Reflection);
