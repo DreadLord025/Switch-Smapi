@@ -340,6 +340,19 @@ internal class SCore : IDisposable
         }
         catch (Exception ex)
         {
+            // Once Dispose() ran (e.g. OnExiting during a normal game shutdown), the log stream is already
+            // closed: LogFatalLaunchError would itself throw ObjectDisposedException and make a clean exit
+            // look like a bootstrap failure. Report the exception through the host/console instead.
+            if (this.IsDisposed)
+            {
+#if SMAPI_NO_JIT
+                PlatformHost.Current.LogSink?.Invoke($"SMAPI: exception during shutdown: {ex.GetLogSummary()}");
+#else
+                Console.Error.WriteLine($"SMAPI: exception during shutdown: {ex.GetLogSummary()}");
+#endif
+                return;
+            }
+
             this.LogManager.LogFatalLaunchError(ex);
             this.LogManager.PressAnyKeyToExit();
             this.Dispose(isError: true);
