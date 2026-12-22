@@ -276,8 +276,31 @@ internal class ContentCoordinator : IDisposable
         // To avoid issues, we just remove affected assets from the cache here so they'll be reloaded normally.
         // Note that we *must* propagate changes here, otherwise when mods invalidate the cache later to reapply
         // their changes, the assets won't be found in the cache so no changes will be propagated.
+        //
+        // StardewMAPI-nx (Switch AOT, SMAPI_NO_JIT): the full invalidation dropped every GameContentManager cache
+        // entry on each return to title (375 asset names on the test save: 129 Maps, 80 Characters, 52 Data, 39
+        // Portraits, 25 LooseSprites, 16 TileSheets, 15 Strings, ...), so the next load re-read and re-decoded all
+        // of those XNBs; on the real hardware that is most of load.newgame (~2 s) and load.locations.characters
+        // (~3 s). Only the mod-involved cache entries described above can go stale when the game clears its
+        // localizedAssetNames mapping, and in the SMAPI_NO_JIT build RawLoad serves cache hits straight from
+        // LoadedAssets without consulting that mapping (no base LoadRaw localized-key lookup exists). So we keep
+        // plain game assets cached and invalidate only:
+        //   - assets loaded with mod load/edit operations (the 'Data\mail' case in the comment above);
+        //   - managed asset keys (Mods/... and content-pack keys).
+        // If a non-NO_JIT build (desktop SMAPI with the base Load proxy) is ever used with this change, the
+        // original full invalidation is still needed for the localized-key lookup in RawLoad.
         if (LocalizedContentManager.CurrentLanguageCode != LocalizedContentManager.LanguageCode.en)
-            this.InvalidateCache((contentManager, _, _) => contentManager is GameContentManager);
+        {
+            this.InvalidateCache((contentManager, rawName, dataType) =>
+            {
+                if (contentManager is not GameContentManager)
+                    return false;
+
+                IAssetName assetName = this.ParseAssetName(rawName, allowLocales: true);
+                return this.WasAssetLoadedWithModEdits(assetName)
+                    || this.TryParseManagedAssetKey(assetName.Name, out _, out _);
+            });
+        }
 
         // clear the localized assets lookup (to match the logic in Game1.CleanupReturningToTitle)
         foreach ((_, Dictionary<string, string> localizedAssets) in this.LocalizedAssetNames.GetActiveValues())
