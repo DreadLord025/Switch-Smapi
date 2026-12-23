@@ -12,7 +12,7 @@ namespace HarmonyLib;
 /// facade never calls <c>Type.MakeGenericMethod</c>, <c>Delegate.CreateDelegate</c> or any code-generation API:
 /// passing a non-empty <c>generics</c> array to the method lookup helpers throws <see cref="NotSupportedException"/>.
 /// </remarks>
-public static class AccessTools
+public static partial class AccessTools
 {
     /// <summary>Binding flags matching every instance/static public/non-public field, property and method.</summary>
     public static readonly BindingFlags all = BindingFlags.Instance | BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic | BindingFlags.GetField | BindingFlags.SetField | BindingFlags.GetProperty | BindingFlags.SetProperty;
