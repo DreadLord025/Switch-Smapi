@@ -28,7 +28,7 @@ internal class SConfig
         [nameof(SConfig.RewriteMods)] = true,
         [nameof(SConfig.EnableConfigMenu)] = true,
         [nameof(SConfig.FixHarmony)] = true,
-        [nameof(SConfig.UseCaseInsensitivePaths)] = Constants.Platform is Platform.Android or Platform.Linux,
+        [nameof(SConfig.UseCaseInsensitivePaths)] = Constants.Platform is Platform.Android or Platform.Linux or Platform.Switch,
         [nameof(SConfig.SuppressHarmonyDebugMode)] = true
     };
 
@@ -110,7 +110,7 @@ internal class SConfig
             rewriteMods: false,
             enableConfigMenu: false,
             fixHarmony: false,
-            useCaseInsensitivePaths: false,
+            useCaseInsensitivePaths: true,
             logNetworkTraffic: false,
             logTechnicalDetailsForBrokenMods: false,
             consoleColorScheme: MonitorColorScheme.None,

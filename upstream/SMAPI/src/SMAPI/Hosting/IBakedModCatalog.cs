@@ -5,7 +5,7 @@ namespace StardewModdingAPI.Hosting;
 
 /// <summary>Describes one mod (assembly mod or content pack) baked into a no-JIT host image.</summary>
 /// <param name="Manifest">The mod's manifest, already validated and resolved by the offline baker.</param>
-/// <param name="DirectoryPath">The absolute directory path on the host (for example <c>sdmc:/stardew/Mods/MyMod</c>) that holds the mod's data files (manifest, i18n, content, config).</param>
+/// <param name="DirectoryPath">The absolute directory path on the host (for example <c>/switch/StardewMAPI-nx/Mods/MyMod</c>) that holds the mod's data files (manifest, i18n, content, config).</param>
 /// <param name="ModType">The mod's concrete <see cref="Mod"/> entry type for assembly mods, or <c>null</c> for content packs.</param>
 public sealed record BakedModEntry(IManifest Manifest, string DirectoryPath, Type? ModType)
 {

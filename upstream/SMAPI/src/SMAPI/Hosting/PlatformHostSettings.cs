@@ -4,14 +4,14 @@ using Microsoft.Xna.Framework.Input;
 namespace StardewModdingAPI.Hosting;
 
 /// <summary>A ready-to-use <see cref="IPlatformHost"/> configuration with sensible defaults for the Switch embedded (no-JIT) SD layout.</summary>
-/// <remarks>All paths default to the documented SD layout (<c>sdmc:/stardew/...</c>); override any of them for a different payload layout.</remarks>
+/// <remarks>All paths default to the documented SD layout (<c>/switch/StardewMAPI-nx/...</c>, POSIX-rooted on the SD card without the <c>sdmc:</c> device prefix); override any of them for a different payload layout.</remarks>
 public sealed record PlatformHostSettings : IPlatformHost
 {
     /*********
     ** Paths
     *********/
     /// <inheritdoc />
-    public string GamePath { get; init; } = "sdmc:/stardew";
+    public string GamePath { get; init; } = "/switch/StardewMAPI-nx";
 
     /// <summary>The absolute path to the game's <c>Content</c> folder, or <c>null</c> to use <c>&lt;GamePath&gt;/Content</c>.</summary>
     public string? ContentPath { get; init; }
@@ -20,16 +20,16 @@ public sealed record PlatformHostSettings : IPlatformHost
     public string? InternalFilesPath { get; init; }
 
     /// <inheritdoc />
-    public string DataPath { get; init; } = "sdmc:/stardew/data";
+    public string DataPath { get; init; } = "/switch/StardewMAPI-nx/home/.local/share/StardewValley";
 
     /// <inheritdoc />
-    public string LogDir { get; init; } = "sdmc:/stardew/logs";
+    public string LogDir { get; init; } = "/switch/StardewMAPI-nx/logs";
 
     /// <inheritdoc />
-    public string ModsPath { get; init; } = "sdmc:/stardew/Mods";
+    public string ModsPath { get; init; } = "/switch/StardewMAPI-nx/Mods";
 
     /// <inheritdoc />
-    public string SavesPath { get; init; } = "sdmc:/stardew/Saves";
+    public string SavesPath { get; init; } = "/switch/StardewMAPI-nx/home/.config/StardewValley/Saves";
 
     /*********
     ** Console and logging

@@ -1522,6 +1522,9 @@ internal class SCore : IDisposable
         settings.EnableConfigMenu = false;
         settings.RewriteMods = false;
         settings.ParanoidWarnings = false;
+        // Switch content/mod lookups must stay case-insensitive like Windows/SD FAT (the smapi-internal
+        // config.json template ships "UseCaseInsensitivePaths": null, which otherwise resolves false on Switch).
+        settings.UseCaseInsensitivePaths = true;
 #endif
 
         // apply

@@ -14,7 +14,7 @@ public interface IPlatformHost
     /*********
     ** Paths
     *********/
-    /// <summary>The absolute path to the game folder (for example <c>sdmc:/stardew</c>).</summary>
+    /// <summary>The absolute path to the game folder (for example <c>/switch/StardewMAPI-nx</c>).</summary>
     string GamePath { get; }
 
     /// <summary>The absolute path to the game's <c>Content</c> folder.</summary>
