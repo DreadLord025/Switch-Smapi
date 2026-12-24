@@ -95,10 +95,45 @@ internal static class HarmonyTargetFormatter
         string[] parameterTypes = new string[parameters.Length];
         for (int i = 0; i < parameters.Length; i++)
         {
-            Type parameterType = parameters[i].ParameterType;
-            parameterTypes[i] = parameterType.FullName ?? parameterType.Name;
+            parameterTypes[i] = FormatType(parameters[i].ParameterType);
         }
         return $"{typeName}::{method.Name}({string.Join(",", parameterTypes)})";
+    }
+
+    /// <summary>
+    /// Format a type using the same canonical Cecil-style names as the offline patch plan
+    /// (<c>System.Nullable`1&lt;System.Int32&gt;</c>, nested <c>+</c>, byref <c>&amp;</c>, arrays <c>[]</c>).
+    /// Reflection <see cref="Type.FullName"/> for constructed generics is assembly-qualified and does not match the plan.
+    /// </summary>
+    /// <param name="type">The type to format.</param>
+    /// <returns>The canonical type name.</returns>
+    internal static string FormatType(Type type)
+    {
+        if (type.IsByRef)
+            return FormatType(type.GetElementType()!) + "&";
+        if (type.IsPointer)
+            return FormatType(type.GetElementType()!) + "*";
+        if (type.IsArray)
+        {
+            Type element = type.GetElementType()!;
+            int rank = type.GetArrayRank();
+            return FormatType(element) + (rank == 1 ? "[]" : "[" + new string(',', rank - 1) + "]");
+        }
+        if (type.IsGenericParameter)
+            return type.Name;
+        if (type.IsGenericType && !type.IsGenericTypeDefinition)
+        {
+            string name = type.GetGenericTypeDefinition().FullName ?? type.Name;
+            int tick = name.IndexOf('`');
+            if (tick >= 0)
+                name = name[..tick];
+            Type[] arguments = type.GetGenericArguments();
+            string[] formattedArguments = new string[arguments.Length];
+            for (int i = 0; i < arguments.Length; i++)
+                formattedArguments[i] = FormatType(arguments[i]);
+            return $"{name}<{string.Join(",", formattedArguments)}>";
+        }
+        return type.FullName ?? type.Name;
     }
 
     /// <summary>Format a patch method as <c>Declaring.Type:Method</c>.</summary>
@@ -212,7 +247,7 @@ internal static class HarmonyTargetFormatter
         for (int i = 0; i < argumentTypes.Length; i++)
         {
             Type? type = argumentTypes[i];
-            names[i] = type?.FullName ?? type?.Name ?? "null";
+            names[i] = type is not null ? HarmonyTargetFormatter.FormatType(type) : "null";
         }
         return string.Join(",", names);
     }

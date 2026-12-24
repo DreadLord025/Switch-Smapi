@@ -194,7 +194,7 @@ public static class HarmonyPlanRegistry
 
         foreach (HarmonyPatchPlanEntry entry in array)
         {
-            var key = (entry.EffectiveOwner, entry.Target, entry.Kind);
+            var key = (entry.EffectiveOwner, NormalizeTarget(entry.Target), entry.Kind);
             if (!index.TryGetValue(key, out List<HarmonyPatchPlanEntry>? list))
                 index[key] = list = new List<HarmonyPatchPlanEntry>();
             list.Add(entry);
@@ -259,20 +259,21 @@ public static class HarmonyPlanRegistry
             return false;
 
         HarmonyPatchPlanEntry[] matches;
+        string normalizedTarget = NormalizeTarget(target);
         lock (Sync)
         {
             List<HarmonyPatchPlanEntry> candidateMatches = new();
 
             if (!string.IsNullOrWhiteSpace(owner))
             {
-                if (Index.TryGetValue((owner, target, kind), out List<HarmonyPatchPlanEntry>? exactOwner))
+                if (Index.TryGetValue((owner, normalizedTarget, kind), out List<HarmonyPatchPlanEntry>? exactOwner))
                     candidateMatches.AddRange(exactOwner);
             }
             else
             {
                 foreach (var pair in Index)
                 {
-                    if (pair.Key.Target == target && pair.Key.Kind == kind)
+                    if (pair.Key.Target == normalizedTarget && pair.Key.Kind == kind)
                         candidateMatches.AddRange(pair.Value);
                 }
             }
@@ -351,6 +352,11 @@ public static class HarmonyPlanRegistry
     /*********
     ** Private methods
     *********/
+    /// <summary>Normalize a target string so Cecil-style ('/') and reflection-style ('+') nested type names match.</summary>
+    /// <param name="target">The target string.</param>
+    /// <returns>The normalized target string.</returns>
+    private static string NormalizeTarget(string? target) => (target ?? "").Replace('/', '+');
+
     /// <summary>Write a diagnostic message to the configured sink.</summary>
     /// <param name="message">The message to write.</param>
     private static void WriteDiagnostic(string message)
