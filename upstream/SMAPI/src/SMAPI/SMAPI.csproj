@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <AssemblyName>StardewModdingAPI</AssemblyName>
     <RootNamespace>StardewModdingAPI</RootNamespace>
@@ -23,6 +23,18 @@
 
   <Import Project="..\..\build\common.targets" />
 
+  <!-- StardewMAPI-nx: optional compile-time bridge to the in-game loading screen helper.
+       stage_bake passes -p:StardewMapiModContentPath=<path to StardewMAPI.Nx.ModContent.dll>;
+       desktop/CI builds without the property compile the no-op LoadingProgress fallbacks. -->
+  <PropertyGroup Condition="'$(StardewMapiModContentPath)' != ''">
+    <DefineConstants>$(DefineConstants);STARDEWMAPI_NX_LOADING_PROGRESS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(StardewMapiModContentPath)' != ''">
+    <Reference Include="StardewMAPI.Nx.ModContent">
+      <HintPath>$(StardewMapiModContentPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Mono.Cecil" />
     <PackageReference Include="MonoMod.Common" />
@@ -33,6 +45,18 @@
     <PackageReference Include="System.Reflection.Emit" />
   </ItemGroup>
 
+  <!-- StardewMAPI-nx: optional compile-time bridge to the in-game loading screen helper.
+       stage_bake passes -p:StardewMapiModContentPath=<path to StardewMAPI.Nx.ModContent.dll>;
+       desktop/CI builds without the property compile the no-op LoadingProgress fallbacks. -->
+  <PropertyGroup Condition="'$(StardewMapiModContentPath)' != ''">
+    <DefineConstants>$(DefineConstants);STARDEWMAPI_NX_LOADING_PROGRESS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(StardewMapiModContentPath)' != ''">
+    <Reference Include="StardewMAPI.Nx.ModContent">
+      <HintPath>$(StardewMapiModContentPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
   <ItemGroup>
     <Reference Include="..\..\build\0Harmony.dll" Private="True" />
     <Reference Include="Stardew Valley" HintPath="$(GamePath)\Stardew Valley.dll" Private="False" />
@@ -45,11 +69,35 @@
     <Reference Include="xTile" HintPath="$(GamePath)\xTile.dll" Private="False" />
   </ItemGroup>
 
+  <!-- StardewMAPI-nx: optional compile-time bridge to the in-game loading screen helper.
+       stage_bake passes -p:StardewMapiModContentPath=<path to StardewMAPI.Nx.ModContent.dll>;
+       desktop/CI builds without the property compile the no-op LoadingProgress fallbacks. -->
+  <PropertyGroup Condition="'$(StardewMapiModContentPath)' != ''">
+    <DefineConstants>$(DefineConstants);STARDEWMAPI_NX_LOADING_PROGRESS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(StardewMapiModContentPath)' != ''">
+    <Reference Include="StardewMAPI.Nx.ModContent">
+      <HintPath>$(StardewMapiModContentPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
   <ItemGroup>
     <ProjectReference Include="..\SMAPI.Toolkit.CoreInterfaces\SMAPI.Toolkit.CoreInterfaces.csproj" />
     <ProjectReference Include="..\SMAPI.Toolkit\SMAPI.Toolkit.csproj" />
   </ItemGroup>
 
+  <!-- StardewMAPI-nx: optional compile-time bridge to the in-game loading screen helper.
+       stage_bake passes -p:StardewMapiModContentPath=<path to StardewMAPI.Nx.ModContent.dll>;
+       desktop/CI builds without the property compile the no-op LoadingProgress fallbacks. -->
+  <PropertyGroup Condition="'$(StardewMapiModContentPath)' != ''">
+    <DefineConstants>$(DefineConstants);STARDEWMAPI_NX_LOADING_PROGRESS</DefineConstants>
+  </PropertyGroup>
+  <ItemGroup Condition="'$(StardewMapiModContentPath)' != ''">
+    <Reference Include="StardewMAPI.Nx.ModContent">
+      <HintPath>$(StardewMapiModContentPath)</HintPath>
+      <Private>false</Private>
+    </Reference>
+  </ItemGroup>
   <ItemGroup>
     <Content Include="SMAPI.config.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\SMAPI.Web\wwwroot\SMAPI.blacklist.json" Link="SMAPI.blacklist.json" CopyToOutputDirectory="PreserveNewest" />

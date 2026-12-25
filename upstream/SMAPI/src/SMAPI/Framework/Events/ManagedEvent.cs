@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Linq;
 using System.Reflection;
 using StardewModdingAPI.Events;
+using StardewModdingAPI.Hosting;
 using StardewModdingAPI.Internal;
 
 namespace StardewModdingAPI.Framework.Events;
@@ -102,8 +103,11 @@ internal class ManagedEvent<TEventArgs> : IManagedEvent
             return;
 
         // raise event
-        foreach (ManagedEventHandler<TEventArgs> handler in this.GetHandlers())
+        ManagedEventHandler<TEventArgs>[] handlers = this.GetHandlers();
+        for (int i = 0; i < handlers.Length; i++)
         {
+            ManagedEventHandler<TEventArgs> handler = handlers[i];
+            LoadingProgress.Event(this.EventName, i + 1, handlers.Length, handler.SourceMod?.DisplayName);
             Context.HeuristicModsRunningCode.Push(handler.SourceMod);
 
             try

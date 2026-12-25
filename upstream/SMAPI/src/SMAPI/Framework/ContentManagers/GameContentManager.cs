@@ -10,6 +10,7 @@ using StardewModdingAPI.Framework.Content;
 using StardewModdingAPI.Framework.Exceptions;
 using StardewModdingAPI.Framework.Reflection;
 using StardewModdingAPI.Framework.Utilities;
+using StardewModdingAPI.Hosting;
 using StardewModdingAPI.Internal;
 using StardewValley;
 using xTile;
@@ -103,6 +104,10 @@ internal class GameContentManager : BaseContentManager
         // get from cache
         if (useCache && this.IsLoaded(assetName))
             return this.RawLoad<T>(assetName, useCache: true);
+
+        // StardewMAPI-nx: report content loads to the in-game loading screen (no-op when inactive).
+        if (LoadingProgress.Active)
+            LoadingProgress.AssetLoading(assetName.Name);
 
         // get managed asset
         if (this.Coordinator.TryParseManagedAssetKey(assetName.Name, out string? contentManagerId, out IAssetName? relativePath))

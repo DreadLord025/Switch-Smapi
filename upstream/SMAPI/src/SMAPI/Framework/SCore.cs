@@ -2061,8 +2061,10 @@ internal class SCore : IDisposable
         HashSet<string> suppressUpdateChecks = this.Settings.SuppressUpdateChecks;
 #if SMAPI_NO_JIT
         IInterfaceProxyFactory noJitProxyFactory = new NoJitInterfaceProxyFactory(this.Monitor);
-        foreach (IModMetadata mod in mods)
+        for (int i = 0; i < mods.Length; i++)
         {
+            IModMetadata mod = mods[i];
+            LoadingProgress.Progress("LOADING MODS", i + 1, mods.Length);
             if (!this.TryLoadMod(mod, mods, assemblyLoader: null, noJitProxyFactory, jsonHelper, contentCore, modDatabase, suppressUpdateChecks, out ModFailReason? failReason, out string? errorPhrase, out string? errorDetails))
             {
                 mod.SetStatus(ModMetadataStatus.Failed, failReason.Value, errorPhrase, errorDetails);
@@ -2098,12 +2100,15 @@ internal class SCore : IDisposable
         this.LogManager.LogModInfo(loaded, loadedContentPacks, loadedMods, skippedMods.ToArray(), this.Settings.ParanoidWarnings, this.Settings.LogTechnicalDetailsForBrokenMods, this.Settings.FixHarmony);
 
         // initialize translations
+        LoadingProgress.Stage("LOADING STARDEW VALLEY", "PREPARING MODS AND TRANSLATIONS");
         this.ReloadTranslations(loaded);
 
         // initialize loaded non-content-pack mods
         this.Monitor.Log("Launching mods...", LogLevel.Debug);
-        foreach (IModMetadata metadata in loadedMods)
+        for (int launchIndex = 0; launchIndex < loadedMods.Length; launchIndex++)
         {
+            IModMetadata metadata = loadedMods[launchIndex];
+            LoadingProgress.Progress("STARTING MODS", launchIndex + 1, loadedMods.Length);
             IMod mod =
                 metadata.Mod
                 ?? throw new InvalidOperationException($"The '{metadata.DisplayName}' mod is not initialized correctly."); // should never happen, but avoids nullability warnings
@@ -2150,6 +2155,7 @@ internal class SCore : IDisposable
         // unlock mod integrations
         this.ModRegistry.AreAllModsInitialized = true;
 
+        LoadingProgress.Stage("LOADING STARDEW VALLEY", "LOADING GAME CONTENT AND MOD ASSETS");
         this.Monitor.Log("Mods loaded and ready!", LogLevel.Debug);
     }
 

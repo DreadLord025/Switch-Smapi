@@ -1,0 +1,109 @@
+using System;
+
+#if STARDEWMAPI_NX_LOADING_PROGRESS
+using StardewMAPI.Nx.ModContent;
+#endif
+
+namespace StardewModdingAPI.Hosting;
+
+/// <summary>
+/// StardewMAPI-nx bridge from the no-JIT SMAPI host into the in-game loading screen
+/// (<c>StardewMAPI.Nx.ModContent.LoadingScreen</c>). The reference is wired up by the
+/// Switch build (stage_bake passes <c>-p:StardewMapiModContentPath=...</c>); desktop
+/// and CI builds compile the no-op fallbacks. Every call is best-effort: a failure in
+/// the cosmetic loading screen must never break mod loading.
+/// </summary>
+internal static class LoadingProgress
+{
+    public static bool Active
+    {
+        get
+        {
+#if STARDEWMAPI_NX_LOADING_PROGRESS
+            try
+            {
+                return LoadingScreen.IsActive;
+            }
+            catch
+            {
+                return false;
+            }
+#else
+            return false;
+#endif
+        }
+    }
+
+    public static void Stage(string title, string subtitle)
+    {
+#if STARDEWMAPI_NX_LOADING_PROGRESS
+        try
+        {
+            LoadingScreen.Stage(title, subtitle);
+        }
+        catch
+        {
+            // cosmetic only
+        }
+#endif
+    }
+
+    public static void Progress(string label, int done, int total)
+    {
+#if STARDEWMAPI_NX_LOADING_PROGRESS
+        try
+        {
+            LoadingScreen.Progress(label, done, total);
+        }
+        catch
+        {
+            // cosmetic only
+        }
+#endif
+    }
+
+    public static void Tick(string label)
+    {
+#if STARDEWMAPI_NX_LOADING_PROGRESS
+        try
+        {
+            LoadingScreen.Tick(label);
+        }
+        catch
+        {
+            // cosmetic only
+        }
+#endif
+    }
+
+    public static void AssetLoading(string assetName)
+    {
+#if STARDEWMAPI_NX_LOADING_PROGRESS
+        try
+        {
+            LoadingScreen.AssetLoading(assetName);
+        }
+        catch
+        {
+            // cosmetic only
+        }
+#endif
+    }
+
+    public static void Event(string eventName, int done, int total, string? modName)
+    {
+#if STARDEWMAPI_NX_LOADING_PROGRESS
+        try
+        {
+            string label = string.IsNullOrEmpty(modName)
+                ? "GAME EVENT " + eventName
+                : eventName + " " + modName;
+            LoadingScreen.Progress(label, done, total);
+        }
+        catch
+        {
+            // cosmetic only
+        }
+#endif
+    }
+}
