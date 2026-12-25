@@ -2064,7 +2064,7 @@ internal class SCore : IDisposable
         for (int i = 0; i < mods.Length; i++)
         {
             IModMetadata mod = mods[i];
-            LoadingProgress.Progress("LOADING MODS", i + 1, mods.Length);
+            LoadingProgress.Progress("LOADING MODS", i + 1, mods.Length, 0.02, 0.24);
             if (!this.TryLoadMod(mod, mods, assemblyLoader: null, noJitProxyFactory, jsonHelper, contentCore, modDatabase, suppressUpdateChecks, out ModFailReason? failReason, out string? errorPhrase, out string? errorDetails))
             {
                 mod.SetStatus(ModMetadataStatus.Failed, failReason.Value, errorPhrase, errorDetails);
@@ -2108,7 +2108,7 @@ internal class SCore : IDisposable
         for (int launchIndex = 0; launchIndex < loadedMods.Length; launchIndex++)
         {
             IModMetadata metadata = loadedMods[launchIndex];
-            LoadingProgress.Progress("STARTING MODS", launchIndex + 1, loadedMods.Length);
+            LoadingProgress.Progress("STARTING MODS", launchIndex + 1, loadedMods.Length, 0.24, 0.50);
             IMod mod =
                 metadata.Mod
                 ?? throw new InvalidOperationException($"The '{metadata.DisplayName}' mod is not initialized correctly."); // should never happen, but avoids nullability warnings

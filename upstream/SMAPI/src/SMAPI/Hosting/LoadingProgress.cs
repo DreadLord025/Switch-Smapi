@@ -48,12 +48,12 @@ internal static class LoadingProgress
 #endif
     }
 
-    public static void Progress(string label, int done, int total)
+    public static void Progress(string label, int done, int total, double min, double max)
     {
 #if STARDEWMAPI_NX_LOADING_PROGRESS
         try
         {
-            LoadingScreen.Progress(label, done, total);
+            LoadingScreen.Progress(label, done, total, min, max);
         }
         catch
         {
@@ -98,7 +98,7 @@ internal static class LoadingProgress
             string label = string.IsNullOrEmpty(modName)
                 ? "GAME EVENT " + eventName
                 : eventName + " " + modName;
-            LoadingScreen.Progress(label, done, total);
+            LoadingScreen.Progress(label, done, total, 0.50, 0.96);
         }
         catch
         {
