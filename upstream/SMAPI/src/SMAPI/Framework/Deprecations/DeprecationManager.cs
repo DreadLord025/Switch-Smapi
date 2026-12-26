@@ -94,7 +94,7 @@ internal class DeprecationManager
     /// <summary>Print any queued messages.</summary>
     public void PrintQueued()
     {
-        if (!this.QueuedWarnings.Any())
+        if (this.QueuedWarnings.Count == 0)
             return;
 
         foreach (DeprecationWarning warning in this.QueuedWarnings.OrderBy(p => p.ModName).ThenBy(p => p.NounPhrase))

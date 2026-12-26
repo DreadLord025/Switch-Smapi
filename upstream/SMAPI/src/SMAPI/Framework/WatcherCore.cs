@@ -101,11 +101,10 @@ internal class WatcherCore
             }
         }
 
-        // update values
+        // update values (the locations watcher is already in the list; it used to be updated a second time here)
         foreach (IWatcher watcher in this.Watchers)
             watcher.Update();
         this.CurrentPlayerTracker?.Update();
-        this.LocationsWatcher.Update();
     }
 
     /// <summary>Reset the current values as the baseline.</summary>
@@ -114,6 +113,5 @@ internal class WatcherCore
         foreach (IWatcher watcher in this.Watchers)
             watcher.Reset();
         this.CurrentPlayerTracker?.Reset();
-        this.LocationsWatcher.Reset();
     }
 }

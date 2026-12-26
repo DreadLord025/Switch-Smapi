@@ -57,6 +57,9 @@ internal class ChestTracker : IDisposable
     {
         // update watcher
         this.InventoryWatcher.Update();
+        if (!this.InventoryWatcher.IsChanged)
+            return; // no slot changes since the last reset: Added/Removed/StackSizes are already up to date
+
         foreach (Item item in this.InventoryWatcher.Added)
             this.Added.Add(item);
         foreach (Item item in this.InventoryWatcher.Removed)

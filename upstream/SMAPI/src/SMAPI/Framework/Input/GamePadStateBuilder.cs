@@ -182,6 +182,46 @@ internal class GamePadStateBuilder : IInputStateBuilder<GamePadStateBuilder, Gam
     }
 
     /// <inheritdoc />
+    public void CollectPressedButtons(ISet<SButton> target)
+    {
+        // buttons
+        foreach (var pair in this.ButtonStates)
+        {
+            if (pair.Value == ButtonState.Pressed && pair.Key.TryGetController(out Buttons button))
+                target.Add(button.ToSButton());
+        }
+
+        // triggers
+        if (this.LeftTrigger > 0.2f)
+            target.Add(SButton.LeftTrigger);
+        if (this.RightTrigger > 0.2f)
+            target.Add(SButton.RightTrigger);
+
+        // left thumbstick direction
+        if (this.LeftStickPos.Y > GamePadStateBuilder.LeftThumbstickDeadZone)
+            target.Add(SButton.LeftThumbstickUp);
+        if (this.LeftStickPos.Y < -GamePadStateBuilder.LeftThumbstickDeadZone)
+            target.Add(SButton.LeftThumbstickDown);
+        if (this.LeftStickPos.X > GamePadStateBuilder.LeftThumbstickDeadZone)
+            target.Add(SButton.LeftThumbstickRight);
+        if (this.LeftStickPos.X < -GamePadStateBuilder.LeftThumbstickDeadZone)
+            target.Add(SButton.LeftThumbstickLeft);
+
+        // right thumbstick direction
+        if (this.RightStickPos.Length() > GamePadStateBuilder.RightThumbstickDeadZone)
+        {
+            if (this.RightStickPos.Y > 0)
+                target.Add(SButton.RightThumbstickUp);
+            if (this.RightStickPos.Y < 0)
+                target.Add(SButton.RightThumbstickDown);
+            if (this.RightStickPos.X > 0)
+                target.Add(SButton.RightThumbstickRight);
+            if (this.RightStickPos.X < 0)
+                target.Add(SButton.RightThumbstickLeft);
+        }
+    }
+
+    /// <inheritdoc />
     public GamePadState GetState()
     {
         this.State ??= new GamePadState(

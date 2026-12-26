@@ -629,11 +629,27 @@ internal class SCore : IDisposable
 
     /// <summary>Raised when the game is updating its state (roughly 60 times per second).</summary>
     /// <param name="gameTime">A snapshot of the game timing state.</param>
-    /// <param name="runGameUpdate">Invoke the game's update logic.</param>
-    private void OnGameUpdating(GameTime gameTime, Action runGameUpdate)
+    private void OnGameUpdating(GameTime gameTime)
+    {
+        long profileStart = UpdateProfiler.Begin();
+        try
+        {
+            this.OnGameUpdatingImpl(gameTime);
+        }
+        finally
+        {
+            UpdateProfiler.End(UpdateProfileSlot.OgTotal, profileStart);
+        }
+    }
+
+    /// <summary>Run the game update pipeline (the body of <see cref="OnGameUpdating"/>).</summary>
+    /// <param name="gameTime">A snapshot of the game timing state.</param>
+    private void OnGameUpdatingImpl(GameTime gameTime)
     {
         try
         {
+            long profileStart = UpdateProfiler.Begin();
+
             /*********
             ** Safe queued work
             *********/
@@ -702,15 +718,19 @@ internal class SCore : IDisposable
             }
 
 
+            UpdateProfiler.End(UpdateProfileSlot.OgPre, profileStart);
+
             /*********
             ** Run game update
             *********/
-            runGameUpdate();
+            long profilePost = UpdateProfiler.Begin();
+            this.Game.RunBaseUpdate(gameTime);
 
             /*********
             ** Reset crash timer
             *********/
             this.UpdateCrashTimer.Reset();
+            UpdateProfiler.End(UpdateProfileSlot.OgPost, profilePost);
         }
         catch (Exception ex)
         {
@@ -731,14 +751,31 @@ internal class SCore : IDisposable
     /// <summary>Raised when the game instance for a local player is updating (once per <see cref="OnGameUpdating"/> per player).</summary>
     /// <param name="instance">The game instance being updated.</param>
     /// <param name="gameTime">A snapshot of the game timing state.</param>
-    /// <param name="runUpdate">Invoke the game's update logic.</param>
-    private void OnPlayerInstanceUpdating(SGame instance, GameTime gameTime, Action runUpdate)
+    private void OnPlayerInstanceUpdating(SGame instance, GameTime gameTime)
+    {
+        long profileStart = UpdateProfiler.Begin();
+        try
+        {
+            this.OnPlayerInstanceUpdatingImpl(instance, gameTime);
+        }
+        finally
+        {
+            UpdateProfiler.End(UpdateProfileSlot.OpiTotal, profileStart);
+        }
+    }
+
+    /// <summary>Run the per-instance update pipeline (the body of <see cref="OnPlayerInstanceUpdating"/>).</summary>
+    /// <param name="instance">The game instance being updated.</param>
+    /// <param name="gameTime">A snapshot of the game timing state.</param>
+    private void OnPlayerInstanceUpdatingImpl(SGame instance, GameTime gameTime)
     {
         EventManager events = this.EventManager;
         bool verbose = this.Monitor.IsVerbose;
 
         try
         {
+            long profileStart = UpdateProfiler.Begin();
+
             /*********
             ** Reapply overrides
             *********/
@@ -749,13 +786,15 @@ internal class SCore : IDisposable
 
                 this.JustReturnedToTitle = false;
             }
+            UpdateProfiler.End(UpdateProfileSlot.OpiPre, profileStart);
 
             /*********
             ** Execute commands
             *********/
-            if (this.ScreenCommandQueue.Value.Any())
+            profileStart = UpdateProfiler.Begin();
+            var commandQueue = this.ScreenCommandQueue.Value;
+            if (commandQueue.Count > 0)
             {
-                var commandQueue = this.ScreenCommandQueue.Value;
                 foreach ((Command? command, string? name, string[]? args) in commandQueue)
                 {
                     try
@@ -772,6 +811,7 @@ internal class SCore : IDisposable
                 }
                 commandQueue.Clear();
             }
+            UpdateProfiler.End(UpdateProfileSlot.OpiCommands, profileStart);
 
 
             /*********
@@ -780,13 +820,16 @@ internal class SCore : IDisposable
             // This should *always* run, even when suppressing mod events, since the game uses
             // this too. For example, doing this after mod event suppression would prevent the
             // user from doing anything on the overnight shipping screen.
+            profileStart = UpdateProfiler.Begin();
             SInputState inputState = instance.Input;
             if (this.Game.IsActive)
                 inputState.TrueUpdate();
+            UpdateProfiler.End(UpdateProfileSlot.OpiInput, profileStart);
 
             /*********
             ** Special cases
             *********/
+            profileStart = UpdateProfiler.Begin();
             // Run async tasks synchronously to avoid issues due to mod events triggering
             // concurrently with game code.
             bool saveParsed = false;
@@ -840,9 +883,16 @@ internal class SCore : IDisposable
             // update tick are negligible and not worth the complications of bypassing Game1.Update.
             if (Game1.gameMode == Game1.loadingMode)
             {
+                UpdateProfiler.End(UpdateProfileSlot.OpiSpecial, profileStart);
+                long profileTickPre = UpdateProfiler.Begin();
                 events.UnvalidatedUpdateTicking.RaiseEmpty();
-                runUpdate();
+                UpdateProfiler.End(UpdateProfileSlot.TickPre, profileTickPre);
+                long profileUpdate = UpdateProfiler.Begin();
+                instance.RunBaseUpdate(gameTime);
+                UpdateProfiler.End(UpdateProfileSlot.GameUpdate, profileUpdate);
+                long profileTickPost = UpdateProfiler.Begin();
                 events.UnvalidatedUpdateTicked.RaiseEmpty();
+                UpdateProfiler.End(UpdateProfileSlot.TickPost, profileTickPost);
                 return;
             }
 
@@ -871,9 +921,16 @@ internal class SCore : IDisposable
                 }
 
                 // suppress non-save events
+                UpdateProfiler.End(UpdateProfileSlot.OpiSpecial, profileStart);
+                long profileTickPre = UpdateProfiler.Begin();
                 events.UnvalidatedUpdateTicking.RaiseEmpty();
-                runUpdate();
+                UpdateProfiler.End(UpdateProfileSlot.TickPre, profileTickPre);
+                long profileUpdate = UpdateProfiler.Begin();
+                instance.RunBaseUpdate(gameTime);
+                UpdateProfiler.End(UpdateProfileSlot.GameUpdate, profileUpdate);
+                long profileTickPost = UpdateProfiler.Begin();
                 events.UnvalidatedUpdateTicked.RaiseEmpty();
+                UpdateProfiler.End(UpdateProfileSlot.TickPost, profileTickPost);
                 return;
             }
 
@@ -892,20 +949,28 @@ internal class SCore : IDisposable
                     instance.AfterLoadTimer.Decrement();
                 Context.IsWorldReady = instance.AfterLoadTimer.Current == 0;
             }
+            UpdateProfiler.End(UpdateProfileSlot.OpiSpecial, profileStart);
 
             /*********
             ** Update watchers
             **   (Watchers need to be updated, checked, and reset in one go so we can detect any changes mods make in event handlers.)
             *********/
+            profileStart = UpdateProfiler.Begin();
             instance.Watchers.Update();
+            UpdateProfiler.End(UpdateProfileSlot.WatchUpdate, profileStart);
+            profileStart = UpdateProfiler.Begin();
             instance.WatcherSnapshot.Update(instance.Watchers);
+            UpdateProfiler.End(UpdateProfileSlot.WatchSnapshot, profileStart);
+            profileStart = UpdateProfiler.Begin();
             instance.Watchers.Reset();
+            UpdateProfiler.End(UpdateProfileSlot.WatchReset, profileStart);
             WatcherSnapshot state = instance.WatcherSnapshot;
 
             /*********
             ** Pre-update events
             *********/
             {
+                profileStart = UpdateProfiler.Begin();
                 /*********
                 ** Save created/loaded events
                 *********/
@@ -960,10 +1025,12 @@ internal class SCore : IDisposable
                     events.SaveLoaded.RaiseEmpty();
                     events.DayStarted.RaiseEmpty();
                 }
+                UpdateProfiler.End(UpdateProfileSlot.PreSave, profileStart);
 
                 /*********
                 ** Window events
                 *********/
+                profileStart = UpdateProfiler.Begin();
                 // Here we depend on the game's viewport instead of listening to the Window.Resize
                 // event because we need to notify mods after the game handles the resize, so the
                 // game's metadata (like Game1.viewport) are updated. That's a bit complicated
@@ -976,10 +1043,12 @@ internal class SCore : IDisposable
                     if (events.WindowResized.HasListeners)
                         events.WindowResized.Raise(new WindowResizedEventArgs(state.WindowSize.Old, state.WindowSize.New));
                 }
+                UpdateProfiler.End(UpdateProfileSlot.PreWindow, profileStart);
 
                 /*********
                 ** Input events (if window has focus)
                 *********/
+                profileStart = UpdateProfiler.Begin();
                 if (this.Game.IsActive)
                 {
                     // raise events
@@ -1039,10 +1108,12 @@ internal class SCore : IDisposable
                         }
                     }
                 }
+                UpdateProfiler.End(UpdateProfileSlot.PreInput, profileStart);
 
                 /*********
                 ** Menu events
                 *********/
+                profileStart = UpdateProfiler.Begin();
                 if (state.ActiveMenu.IsChanged)
                 {
                     IClickableMenu? was = state.ActiveMenu.Old;
@@ -1055,10 +1126,12 @@ internal class SCore : IDisposable
                     if (events.MenuChanged.HasListeners)
                         events.MenuChanged.Raise(new MenuChangedEventArgs(was, now));
                 }
+                UpdateProfiler.End(UpdateProfileSlot.PreMenu, profileStart);
 
                 /*********
                 ** World & player events
                 *********/
+                profileStart = UpdateProfiler.Begin();
                 if (Context.IsWorldReady)
                 {
                     bool raiseWorldEvents = !state.SaveId.IsChanged; // don't report changes from unloaded => loaded
@@ -1181,10 +1254,12 @@ internal class SCore : IDisposable
                         }
                     }
                 }
+                UpdateProfiler.End(UpdateProfileSlot.PreWorld, profileStart);
 
                 /*********
                 ** Game update
                 *********/
+                profileStart = UpdateProfiler.Begin();
                 // game launched (not raised for secondary players in split-screen mode)
                 if (instance.IsFirstTick && !Context.IsGameLaunched)
                 {
@@ -1204,37 +1279,48 @@ internal class SCore : IDisposable
                     this.AreCustomLanguagesInitialized = true;
                     this.ContentCore.OnAdditionalLanguagesInitialized();
                 }
+                UpdateProfiler.End(UpdateProfileSlot.PreGame, profileStart);
             }
 
             /*********
             ** Game update tick
             *********/
             {
+                long profileTickPre = UpdateProfiler.Begin();
                 bool isOneSecond = SCore.TicksElapsed % 60 == 0;
                 events.UnvalidatedUpdateTicking.RaiseEmpty();
                 events.UpdateTicking.RaiseEmpty();
                 if (isOneSecond)
                     events.OneSecondUpdateTicking.RaiseEmpty();
+                UpdateProfiler.End(UpdateProfileSlot.TickPre, profileTickPre);
                 try
                 {
+                    long profileApply = UpdateProfiler.Begin();
                     instance.Input.ApplyOverrides(); // if mods added any new overrides since the update, process them now
-                    runUpdate();
+                    UpdateProfiler.End(UpdateProfileSlot.ApplyOverrides, profileApply);
+                    long profileUpdate = UpdateProfiler.Begin();
+                    instance.RunBaseUpdate(gameTime);
+                    UpdateProfiler.End(UpdateProfileSlot.GameUpdate, profileUpdate);
                 }
                 catch (Exception ex)
                 {
                     this.LogManager.MonitorForGame.Log($"An error occurred in the base update loop: {ex.GetLogSummary()}", LogLevel.Error);
                 }
 
+                long profileTickPost = UpdateProfiler.Begin();
                 events.UnvalidatedUpdateTicked.RaiseEmpty();
                 events.UpdateTicked.RaiseEmpty();
                 if (isOneSecond)
                     events.OneSecondUpdateTicked.RaiseEmpty();
+                UpdateProfiler.End(UpdateProfileSlot.TickPost, profileTickPost);
             }
 
             /*********
             ** Update events
             *********/
+            long profileTail = UpdateProfiler.Begin();
             this.UpdateCrashTimer.Reset();
+            UpdateProfiler.End(UpdateProfileSlot.OpiTail, profileTail);
         }
         catch (Exception ex)
         {

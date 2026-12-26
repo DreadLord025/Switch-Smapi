@@ -40,6 +40,8 @@ internal class SnapshotListDiff<T>
     public void Update(bool isChanged, IEnumerable<T>? removed, IEnumerable<T>? added)
     {
         this.IsChanged = isChanged;
+        if (!isChanged && this.RemovedImpl.Count == 0 && this.AddedImpl.Count == 0)
+            return; // unchanged and already empty (hot path for the per-location snapshots)
 
         this.RemovedImpl.Clear();
         if (removed != null)

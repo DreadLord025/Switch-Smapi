@@ -44,10 +44,26 @@ internal class WorldLocationsTracker : IWatcher
     public bool IsLocationListChanged => this.Added.Any() || this.Removed.Any();
 
     /// <inheritdoc />
-    public bool IsChanged => this.IsLocationListChanged || this.Locations.Any(p => p.IsChanged);
+    public bool IsChanged
+    {
+        get
+        {
+            if (this.IsLocationListChanged)
+                return true;
+            foreach (LocationTracker tracker in this.LocationDict.Values)
+            {
+                if (tracker.IsChanged)
+                    return true;
+            }
+            return false;
+        }
+    }
 
     /// <summary>The tracked locations.</summary>
     public IEnumerable<LocationTracker> Locations => this.LocationDict.Values;
+
+    /// <summary>The tracked locations as a concrete dictionary view (avoids boxing the enumerator in hot loops).</summary>
+    internal Dictionary<GameLocation, LocationTracker>.ValueCollection LocationTrackers => this.LocationDict.Values;
 
     /// <summary>The locations removed since the last update.</summary>
     public ICollection<GameLocation> Added { get; } = new HashSet<GameLocation>(new ObjectReferenceComparer<GameLocation>());
@@ -77,7 +93,7 @@ internal class WorldLocationsTracker : IWatcher
         this.LocationListWatcher.Update();
         this.MineLocationListWatcher.Update();
         this.VolcanoLocationListWatcher.Update();
-        foreach (LocationTracker watcher in this.Locations)
+        foreach (LocationTracker watcher in this.LocationDict.Values)
             watcher.Update();
 
         // detect added/removed locations
@@ -132,7 +148,7 @@ internal class WorldLocationsTracker : IWatcher
     public void Reset()
     {
         this.ResetLocationList();
-        foreach (IWatcher watcher in this.GetWatchers())
+        foreach (LocationTracker watcher in this.LocationDict.Values)
             watcher.Reset();
     }
 
@@ -274,7 +290,8 @@ internal class WorldLocationsTracker : IWatcher
 
         foreach (LocationTracker watcher in this.LocationDict.Values)
         {
-            if (watcher.IsChanged)
+            // only the building list watcher matters for the caller (the other watchers' Added/Removed are empty when unchanged)
+            if (watcher.BuildingsWatcher.IsChanged)
                 list.Add(watcher);
         }
 

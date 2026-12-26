@@ -57,6 +57,13 @@ internal class KeyboardStateBuilder : IInputStateBuilder<KeyboardStateBuilder, K
     }
 
     /// <inheritdoc />
+    public void CollectPressedButtons(ISet<SButton> target)
+    {
+        foreach (Keys key in this.PressedButtons)
+            target.Add(key.ToSButton());
+    }
+
+    /// <inheritdoc />
     public KeyboardState GetState()
     {
         return

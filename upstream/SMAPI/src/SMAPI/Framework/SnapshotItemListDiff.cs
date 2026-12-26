@@ -49,18 +49,39 @@ internal class SnapshotItemListDiff
     /// <returns>Returns whether anything changed.</returns>
     public static bool TryGetChanges(ISet<Item> added, ISet<Item> removed, IDictionary<Item, int> stackSizes, [NotNullWhen(true)] out SnapshotItemListDiff? changes)
     {
-        KeyValuePair<Item, int>[] sizesChanged = stackSizes.Where(p => p.Key.Stack != p.Value).ToArray();
-        if (sizesChanged.Any() || added.Any() || removed.Any())
+        // fast path: scan for changed stack sizes without allocating; nothing changed means no arrays
+        int changedCount = 0;
+        foreach (KeyValuePair<Item, int> pair in stackSizes)
         {
-            changes = new SnapshotItemListDiff(
-                added: added.ToArray(),
-                removed: removed.ToArray(),
-                sizesChanged: sizesChanged.Select(p => new ItemStackSizeChange(p.Key, p.Value, p.Key.Stack)).ToArray()
-            );
-            return true;
+            if (pair.Key.Stack != pair.Value)
+                changedCount++;
         }
 
-        changes = null;
-        return false;
+        if (changedCount == 0 && added.Count == 0 && removed.Count == 0)
+        {
+            changes = null;
+            return false;
+        }
+
+        Item[] addedItems = added.Count == 0 ? [] : new Item[added.Count];
+        if (addedItems.Length > 0)
+            added.CopyTo(addedItems, 0);
+        Item[] removedItems = removed.Count == 0 ? [] : new Item[removed.Count];
+        if (removedItems.Length > 0)
+            removed.CopyTo(removedItems, 0);
+
+        ItemStackSizeChange[] sizesChanged = changedCount == 0 ? [] : new ItemStackSizeChange[changedCount];
+        if (changedCount > 0)
+        {
+            int index = 0;
+            foreach (KeyValuePair<Item, int> pair in stackSizes)
+            {
+                if (pair.Key.Stack != pair.Value)
+                    sizesChanged[index++] = new ItemStackSizeChange(pair.Key, pair.Value, pair.Key.Stack);
+            }
+        }
+
+        changes = new SnapshotItemListDiff(added: addedItems, removed: removedItems, sizesChanged: sizesChanged);
+        return true;
     }
 }

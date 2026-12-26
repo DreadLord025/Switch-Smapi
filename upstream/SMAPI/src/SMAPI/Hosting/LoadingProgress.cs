@@ -95,6 +95,10 @@ internal static class LoadingProgress
 #if STARDEWMAPI_NX_LOADING_PROGRESS
         try
         {
+            // hot path: called once per event handler per event raise; skip before building the label string
+            // when no loading session is active (the normal gameplay case).
+            if (!LoadingScreen.IsActive)
+                return;
             string label = string.IsNullOrEmpty(modName)
                 ? "GAME EVENT " + eventName
                 : eventName + " " + modName;

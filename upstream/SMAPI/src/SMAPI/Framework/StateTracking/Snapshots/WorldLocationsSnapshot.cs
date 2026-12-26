@@ -42,7 +42,7 @@ internal class WorldLocationsSnapshot
             this.LocationsDict.Remove(key);
 
         // update locations
-        foreach (LocationTracker locationWatcher in watcher.Locations)
+        foreach (LocationTracker locationWatcher in watcher.LocationTrackers)
         {
             if (!this.LocationsDict.TryGetValue(locationWatcher.Location, out LocationSnapshot? snapshot))
                 this.LocationsDict[locationWatcher.Location] = snapshot = new LocationSnapshot(locationWatcher.Location);

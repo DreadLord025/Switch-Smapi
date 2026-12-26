@@ -23,6 +23,10 @@ internal interface IInputStateBuilder<out THandler, TState>
     /// <summary>Get the currently pressed buttons.</summary>
     IEnumerable<SButton> GetPressedButtons();
 
+    /// <summary>Add the currently pressed buttons to the given set without allocating an iterator.</summary>
+    /// <param name="target">The set to fill.</param>
+    void CollectPressedButtons(ISet<SButton> target);
+
     /// <summary>Get the equivalent state.</summary>
     TState GetState();
 }

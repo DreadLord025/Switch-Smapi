@@ -103,13 +103,19 @@ internal class ManagedEvent<TEventArgs> : IManagedEvent
             return;
 
         // raise event
+        long profileStart = UpdateProfiler.Begin();
+        long handlersBefore = UpdateProfiler.SlotTicks(UpdateProfileSlot.EventHandlers);
+        long loadingProgressBefore = UpdateProfiler.SlotTicks(UpdateProfileSlot.EventLoadingProgress);
         ManagedEventHandler<TEventArgs>[] handlers = this.GetHandlers();
         for (int i = 0; i < handlers.Length; i++)
         {
             ManagedEventHandler<TEventArgs> handler = handlers[i];
+            long loadingProgressStart = UpdateProfiler.Begin();
             LoadingProgress.Event(this.EventName, i + 1, handlers.Length, handler.SourceMod?.DisplayName);
-            Context.HeuristicModsRunningCode.Push(handler.SourceMod);
+            UpdateProfiler.End(UpdateProfileSlot.EventLoadingProgress, loadingProgressStart);
+            Context.HeuristicModsRunningCode.Push(handler.SourceMod!);
 
+            long handlerStart = UpdateProfiler.Begin();
             try
             {
                 handler.Handler(null, args);
@@ -120,9 +126,11 @@ internal class ManagedEvent<TEventArgs> : IManagedEvent
             }
             finally
             {
+                UpdateProfiler.End(UpdateProfileSlot.EventHandlers, handlerStart);
                 Context.HeuristicModsRunningCode.TryPop(out _);
             }
         }
+        UpdateProfiler.EndEvent(this.EventName, profileStart, handlers.Length, handlersBefore, loadingProgressBefore);
     }
 
     /// <summary>Raise the event and notify all handlers.</summary>
@@ -134,10 +142,15 @@ internal class ManagedEvent<TEventArgs> : IManagedEvent
             return;
 
         // raise event
-        foreach (ManagedEventHandler<TEventArgs> handler in this.GetHandlers())
+        long profileStart = UpdateProfiler.Begin();
+        long handlersBefore = UpdateProfiler.SlotTicks(UpdateProfileSlot.EventHandlers);
+        long loadingProgressBefore = UpdateProfiler.SlotTicks(UpdateProfileSlot.EventLoadingProgress);
+        ManagedEventHandler<TEventArgs>[] handlers = this.GetHandlers();
+        foreach (ManagedEventHandler<TEventArgs> handler in handlers)
         {
-            Context.HeuristicModsRunningCode.Push(handler.SourceMod);
+            Context.HeuristicModsRunningCode.Push(handler.SourceMod!);
 
+            long handlerStart = UpdateProfiler.Begin();
             try
             {
                 invoke(handler.SourceMod, args => handler.Handler(null, args));
@@ -148,9 +161,11 @@ internal class ManagedEvent<TEventArgs> : IManagedEvent
             }
             finally
             {
+                UpdateProfiler.End(UpdateProfileSlot.EventHandlers, handlerStart);
                 Context.HeuristicModsRunningCode.TryPop(out _);
             }
         }
+        UpdateProfiler.EndEvent(this.EventName, profileStart, handlers.Length, handlersBefore, loadingProgressBefore);
     }
 
 

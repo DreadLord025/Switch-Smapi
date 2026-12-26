@@ -41,6 +41,15 @@ internal sealed class SInputState : InputState
     /// <summary>The builder which reads the mouse state and applies overrides.</summary>
     private readonly MouseStateBuilder MouseStateBuilder = new();
 
+    /// <summary>Reusable buffer for the buttons physically down this tick (fast path).</summary>
+    private readonly HashSet<SButton> ReallyDownBuffer = [];
+
+    /// <summary>Reusable buffer for the pressed buttons after input overrides (fast path).</summary>
+    private readonly HashSet<SButton> PressedButtonsBuffer = [];
+
+    /// <summary>Spare dictionary swapped into <see cref="ButtonStates"/> each tick to avoid allocating a new dictionary (fast path).</summary>
+    private Dictionary<SButton, SButtonState> SpareButtonStates = new();
+
 
     /*********
     ** Accessors
@@ -70,6 +79,93 @@ internal sealed class SInputState : InputState
 
     /// <summary>Update the current button states for the given tick.</summary>
     public void TrueUpdate()
+    {
+        if (!UpdateTuning.FastUpdate)
+        {
+            this.TrueUpdateLegacy();
+            return;
+        }
+
+        // update base state
+        base.Update();
+
+        // update SMAPI extended data
+        // note: Stardew Valley is *not* in UI mode when this code runs
+        try
+        {
+            float zoomMultiplier = (1f / Game1.options.zoomLevel);
+
+            // get builders
+            GamePadStateBuilder controller = this.ControllerStateBuilder;
+            KeyboardStateBuilder keyboard = this.KeyboardStateBuilder;
+            MouseStateBuilder mouse = this.MouseStateBuilder;
+
+            // get real values
+#if SMAPI_NO_JIT
+            GamePadState? hostGamePadState = PlatformHost.GetGamePadState(playerIndex: 0);
+            controller.Reset(hostGamePadState ?? base.GetGamePadState());
+#else
+            controller.Reset(base.GetGamePadState());
+#endif
+            keyboard.Reset(base.GetKeyboardState());
+            mouse.Reset(base.GetMouseState());
+            Vector2 cursorAbsolutePos = new((mouse.X * zoomMultiplier) + Game1.viewport.X, (mouse.Y * zoomMultiplier) + Game1.viewport.Y);
+            Vector2? playerTilePos = Context.IsPlayerFree ? Game1.player.Tile : null;
+            HashSet<SButton> reallyDown = this.ReallyDownBuffer;
+            reallyDown.Clear();
+            keyboard.CollectPressedButtons(reallyDown);
+            mouse.CollectPressedButtons(reallyDown);
+            controller.CollectPressedButtons(reallyDown);
+
+            // apply overrides
+            bool hasOverrides = false;
+            if (this.CustomPressedKeys.Count > 0 || this.CustomReleasedKeys.Count > 0)
+            {
+                // reset overrides that no longer apply
+                this.CustomPressedKeys.RemoveWhere(key => reallyDown.Contains(key));
+                this.CustomReleasedKeys.RemoveWhere(key => !reallyDown.Contains(key));
+
+                // apply overrides
+                if (this.ApplyOverrides(this.CustomPressedKeys, this.CustomReleasedKeys, controller, keyboard, mouse))
+                    hasOverrides = true;
+
+                // remove pressed keys
+                this.CustomPressedKeys.Clear();
+            }
+
+            // get button states
+            HashSet<SButton> pressedButtons;
+            if (hasOverrides)
+            {
+                pressedButtons = this.PressedButtonsBuffer;
+                pressedButtons.Clear();
+                keyboard.CollectPressedButtons(pressedButtons);
+                mouse.CollectPressedButtons(pressedButtons);
+                controller.CollectPressedButtons(pressedButtons);
+            }
+            else
+                pressedButtons = reallyDown;
+            this.DeriveStatesFast(pressedButtons);
+
+            // update
+            this.HasNewOverrides = false;
+            this.ControllerState = controller.GetState();
+            this.KeyboardState = keyboard.GetState();
+            this.MouseState = mouse.GetState();
+            if (cursorAbsolutePos != this.CursorPositionImpl.AbsolutePixels || playerTilePos != this.LastPlayerTile)
+            {
+                this.LastPlayerTile = playerTilePos;
+                this.CursorPositionImpl = this.GetCursorPosition(this.MouseState, cursorAbsolutePos, zoomMultiplier);
+            }
+        }
+        catch (InvalidOperationException)
+        {
+            // GetState() may crash for some players if window doesn't have focus but game1.IsActive == true
+        }
+    }
+
+    /// <summary>Update the current button states for the given tick (legacy allocating path, used when <c>STARDEWMAPI_SMAPI_FAST_UPDATE=0</c>).</summary>
+    private void TrueUpdateLegacy()
     {
         // update base state
         base.Update();
@@ -136,6 +232,29 @@ internal sealed class SInputState : InputState
         {
             // GetState() may crash for some players if window doesn't have focus but game1.IsActive == true
         }
+    }
+
+    /// <summary>Fill the next button-state dictionary from the previous one and the pressed buttons, swapping and reusing both dictionaries.</summary>
+    /// <param name="pressedButtons">The buttons currently pressed or held.</param>
+    private void DeriveStatesFast(HashSet<SButton> pressedButtons)
+    {
+        Dictionary<SButton, SButtonState> previous = (Dictionary<SButton, SButtonState>)this.ButtonStates;
+        Dictionary<SButton, SButtonState> next = this.SpareButtonStates;
+        next.Clear();
+
+        // handle pressed keys
+        foreach (SButton button in pressedButtons)
+            next[button] = this.DeriveState(previous.TryGetValue(button, out SButtonState oldState) ? oldState : SButtonState.None, isDown: true);
+
+        // handle released keys
+        foreach (KeyValuePair<SButton, SButtonState> prev in previous)
+        {
+            if (prev.Value.IsDown())
+                next.TryAdd(prev.Key, SButtonState.Released);
+        }
+
+        this.SpareButtonStates = previous;
+        this.ButtonStates = next;
     }
 
     /// <summary>Get the gamepad state visible to the game.</summary>
@@ -209,7 +328,12 @@ internal sealed class SInputState : InputState
     /// <param name="buttons">The buttons to check.</param>
     public bool IsAnyDown(InputButton[] buttons)
     {
-        return buttons.Any(button => this.IsDown(button.ToSButton()));
+        for (int i = 0; i < buttons.Length; i++)
+        {
+            if (this.IsDown(buttons[i].ToSButton()))
+                return true;
+        }
+        return false;
     }
 
     /// <summary>Get the state of a button.</summary>

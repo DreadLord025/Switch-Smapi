@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
 using StardewModdingAPI.Enums;
+using StardewModdingAPI.Events;
 using StardewModdingAPI.Framework.StateTracking.Comparers;
 using StardewModdingAPI.Framework.StateTracking.FieldWatchers;
 using StardewValley;
@@ -16,10 +17,13 @@ internal class PlayerTracker : IDisposable
     ** Fields
     *********/
     /// <summary>The player's inventory as of the last reset.</summary>
-    private IDictionary<Item, int> PreviousInventory;
+    private Dictionary<Item, int> PreviousInventory;
 
     /// <summary>The player's inventory change as of the last update.</summary>
-    private IDictionary<Item, int> CurrentInventory;
+    private Dictionary<Item, int> CurrentInventory;
+
+    /// <summary>Whether <see cref="CurrentInventory"/> was collected since the last reset (fast path).</summary>
+    private bool CurrentInventoryIsFresh;
 
     /// <summary>The player's last valid location.</summary>
     private GameLocation? LastValidLocation;
@@ -50,8 +54,12 @@ internal class PlayerTracker : IDisposable
     {
         // init player data
         this.Player = player;
-        this.CurrentInventory = this.GetInventory();
-        this.PreviousInventory = new Dictionary<Item, int>(this.CurrentInventory);
+        this.CurrentInventory = new Dictionary<Item, int>();
+        this.PreviousInventory = new Dictionary<Item, int>();
+        this.CollectInventory(this.CurrentInventory);
+        foreach (KeyValuePair<Item, int> pair in this.CurrentInventory)
+            this.PreviousInventory[pair.Key] = pair.Value;
+        this.CurrentInventoryIsFresh = true;
 
         // init trackers
         this.LocationWatcher = WatcherFactory.ForReference($"player.{nameof(player.currentLocation)}", this.GetCurrentLocation);
@@ -81,7 +89,13 @@ internal class PlayerTracker : IDisposable
             watcher.Update();
 
         // update inventory
-        this.CurrentInventory = this.GetInventory();
+        if (UpdateTuning.FastUpdate)
+        {
+            this.CollectInventory(this.CurrentInventory);
+            this.CurrentInventoryIsFresh = true;
+        }
+        else
+            this.CurrentInventory = this.GetInventory();
     }
 
     /// <summary>Reset all trackers so their current values are the baseline.</summary>
@@ -90,7 +104,16 @@ internal class PlayerTracker : IDisposable
         foreach (IWatcher watcher in this.Watchers)
             watcher.Reset();
 
-        this.PreviousInventory = this.CurrentInventory;
+        if (UpdateTuning.FastUpdate)
+        {
+            // swap buffers: the collected inventory becomes the baseline, the old baseline is refilled next tick
+            Dictionary<Item, int> oldPrevious = this.PreviousInventory;
+            this.PreviousInventory = this.CurrentInventory;
+            this.CurrentInventory = oldPrevious;
+            this.CurrentInventoryIsFresh = false;
+        }
+        else
+            this.PreviousInventory = this.CurrentInventory;
     }
 
     /// <summary>Get the player's current location, ignoring temporary null values.</summary>
@@ -105,19 +128,60 @@ internal class PlayerTracker : IDisposable
     /// <returns>Returns whether anything changed.</returns>
     public bool TryGetInventoryChanges([NotNullWhen(true)] out SnapshotItemListDiff? changes)
     {
-        IDictionary<Item, int> current = this.GetInventory();
-
-        ISet<Item> added = new HashSet<Item>(new ObjectReferenceComparer<Item>());
-        ISet<Item> removed = new HashSet<Item>(new ObjectReferenceComparer<Item>());
-        foreach (Item item in this.PreviousInventory.Keys.Union(current.Keys))
+        if (!UpdateTuning.FastUpdate)
         {
-            if (!this.PreviousInventory.ContainsKey(item))
-                added.Add(item);
-            else if (!current.ContainsKey(item))
-                removed.Add(item);
+            IDictionary<Item, int> current = this.GetInventory();
+
+            ISet<Item> added = new HashSet<Item>(new ObjectReferenceComparer<Item>());
+            ISet<Item> removed = new HashSet<Item>(new ObjectReferenceComparer<Item>());
+            foreach (Item item in this.PreviousInventory.Keys.Union(current.Keys))
+            {
+                if (!this.PreviousInventory.ContainsKey(item))
+                    added.Add(item);
+                else if (!current.ContainsKey(item))
+                    removed.Add(item);
+            }
+
+            return SnapshotItemListDiff.TryGetChanges(added: added, removed: removed, stackSizes: this.PreviousInventory, out changes);
         }
 
-        return SnapshotItemListDiff.TryGetChanges(added: added, removed: removed, stackSizes: this.PreviousInventory, out changes);
+        // fast path: compare the previous baseline with the inventory collected in Update() (no sets/arrays when unchanged)
+        if (!this.CurrentInventoryIsFresh)
+        {
+            this.CollectInventory(this.CurrentInventory);
+            this.CurrentInventoryIsFresh = true;
+        }
+
+        List<Item>? addedItems = null;
+        foreach (Item item in this.CurrentInventory.Keys)
+        {
+            if (!this.PreviousInventory.ContainsKey(item))
+                (addedItems ??= []).Add(item);
+        }
+
+        List<Item>? removedItems = null;
+        List<ItemStackSizeChange>? quantityChanged = null;
+        foreach (KeyValuePair<Item, int> pair in this.PreviousInventory)
+        {
+            Item item = pair.Key;
+            if (!this.CurrentInventory.ContainsKey(item))
+                (removedItems ??= []).Add(item);
+            if (item.Stack != pair.Value)
+                (quantityChanged ??= []).Add(new ItemStackSizeChange(item, pair.Value, item.Stack));
+        }
+
+        if (addedItems == null && removedItems == null && quantityChanged == null)
+        {
+            changes = null;
+            return false;
+        }
+
+        changes = new SnapshotItemListDiff(
+            added: addedItems?.ToArray() ?? [],
+            removed: removedItems?.ToArray() ?? [],
+            sizesChanged: quantityChanged?.ToArray() ?? []
+        );
+        return true;
     }
 
     /// <summary>Release watchers and resources.</summary>
@@ -135,11 +199,23 @@ internal class PlayerTracker : IDisposable
     ** Private methods
     *********/
     /// <summary>Get the player's current inventory.</summary>
-    private IDictionary<Item, int> GetInventory()
+    private Dictionary<Item, int> GetInventory()
     {
         return this.Player.Items
             .Where(n => n != null)
             .Distinct()
             .ToDictionary(n => n, n => n.Stack);
+    }
+
+    /// <summary>Collect the player's current inventory into the target dictionary without LINQ allocations.</summary>
+    /// <param name="target">The dictionary to clear and fill.</param>
+    private void CollectInventory(Dictionary<Item, int> target)
+    {
+        target.Clear();
+        foreach (Item item in this.Player.Items)
+        {
+            if (item != null && !target.ContainsKey(item))
+                target[item] = item.Stack;
+        }
     }
 }

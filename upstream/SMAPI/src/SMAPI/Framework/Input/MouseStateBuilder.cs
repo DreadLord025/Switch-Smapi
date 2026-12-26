@@ -76,6 +76,16 @@ internal class MouseStateBuilder : IInputStateBuilder<MouseStateBuilder, MouseSt
     }
 
     /// <inheritdoc />
+    public void CollectPressedButtons(ISet<SButton> target)
+    {
+        foreach (var pair in this.ButtonStates)
+        {
+            if (pair.Value == ButtonState.Pressed)
+                target.Add(pair.Key);
+        }
+    }
+
+    /// <inheritdoc />
     public MouseState GetState()
     {
         this.State ??= new MouseState(

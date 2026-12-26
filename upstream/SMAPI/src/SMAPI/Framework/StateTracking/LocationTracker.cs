@@ -28,7 +28,18 @@ internal class LocationTracker : IWatcher
     public string Name { get; }
 
     /// <inheritdoc />
-    public bool IsChanged => this.Watchers.Any(p => p.IsChanged);
+    public bool IsChanged
+    {
+        get
+        {
+            for (int i = 0; i < this.Watchers.Count; i++)
+            {
+                if (this.Watchers[i].IsChanged)
+                    return true;
+            }
+            return false;
+        }
+    }
 
     /// <summary>The tracked location.</summary>
     public GameLocation Location { get; }
@@ -55,7 +66,7 @@ internal class LocationTracker : IWatcher
     public ICollectionWatcher<Furniture> FurnitureWatcher { get; }
 
     /// <summary>Tracks items added or removed to chests.</summary>
-    public IDictionary<Vector2, ChestTracker> ChestWatchers { get; } = new Dictionary<Vector2, ChestTracker>();
+    public Dictionary<Vector2, ChestTracker> ChestWatchers { get; } = new();
 
 
     /*********
@@ -93,13 +104,19 @@ internal class LocationTracker : IWatcher
     /// <inheritdoc />
     public void Update()
     {
-        foreach (IWatcher watcher in this.Watchers)
+        if (!UpdateTuning.FastUpdate)
+        {
+            foreach (IWatcher watcher in this.Watchers)
+                watcher.Update();
+        }
+
+        // the collection/dictionary watchers are event-driven (their Update only checks disposal),
+        // so only the chest watcher list and the chest inventory watchers need per-tick work
+        if (this.ObjectsWatcher.IsChanged)
+            this.UpdateChestWatcherList(added: this.ObjectsWatcher.Added, removed: this.ObjectsWatcher.Removed);
+
+        foreach (ChestTracker watcher in this.ChestWatchers.Values)
             watcher.Update();
-
-        this.UpdateChestWatcherList(added: this.ObjectsWatcher.Added, removed: this.ObjectsWatcher.Removed);
-
-        foreach (var watcher in this.ChestWatchers)
-            watcher.Value.Update();
     }
 
     /// <inheritdoc />
@@ -108,8 +125,8 @@ internal class LocationTracker : IWatcher
         foreach (IWatcher watcher in this.Watchers)
             watcher.Reset();
 
-        foreach (var watcher in this.ChestWatchers)
-            watcher.Value.Reset();
+        foreach (ChestTracker watcher in this.ChestWatchers.Values)
+            watcher.Reset();
     }
 
     /// <inheritdoc />

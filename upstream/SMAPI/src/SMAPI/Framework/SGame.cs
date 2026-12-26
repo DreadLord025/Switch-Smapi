@@ -46,7 +46,7 @@ internal class SGame : Game1
     private SMultiplayer? InitialMultiplayer;
 
     /// <summary>Raised when the instance is updating its state (roughly 60 times per second).</summary>
-    private readonly Action<SGame, GameTime, Action> OnUpdating;
+    private readonly Action<SGame, GameTime> OnUpdating;
 
     /// <summary>Raised after the instance finishes loading its initial content.</summary>
     private readonly Action OnContentLoaded;
@@ -109,7 +109,7 @@ internal class SGame : Game1
     /// <param name="onContentLoaded">Raised after the game finishes loading its initial content.</param>
     /// <param name="onLoadStageChanged">Raised invoke when the load stage changes through a method like <see cref="Game1.CleanupReturningToTitle"/>.</param>
     /// <param name="onRendered">Raised after the instance finishes a draw loop.</param>
-    public SGame(PlayerIndex playerIndex, int instanceIndex, Monitor monitor, Reflector reflection, SInputState input, SModHooks modHooks, IGameLogger gameLogger, SMultiplayer multiplayer, Action<string> exitGameImmediately, Action<SGame, GameTime, Action> onUpdating, Action onContentLoaded, Action<LoadStage> onLoadStageChanged, Action<RenderTarget2D> onRendered)
+    public SGame(PlayerIndex playerIndex, int instanceIndex, Monitor monitor, Reflector reflection, SInputState input, SModHooks modHooks, IGameLogger gameLogger, SMultiplayer multiplayer, Action<string> exitGameImmediately, Action<SGame, GameTime> onUpdating, Action onContentLoaded, Action<LoadStage> onLoadStageChanged, Action<RenderTarget2D> onRendered)
         : base(playerIndex, instanceIndex)
     {
         // init XNA
@@ -219,23 +219,38 @@ internal class SGame : Game1
     /// <param name="gameTime">A snapshot of the game timing state.</param>
     protected override void Update(GameTime gameTime)
     {
-        // set initial state
-        if (this.IsFirstTick)
-        {
-            this.Input.TrueUpdate();
-            this.Watchers = new WatcherCore(this.Input, (ObservableCollection<GameLocation>)this._locations);
-        }
-
-        // update
+        UpdateProfiler.SGameEnter();
         try
         {
-            this.OnUpdating(this, gameTime, () => base.Update(gameTime));
-            this.PlayerId = Game1.player?.UniqueMultiplayerID;
+            // set initial state
+            if (this.IsFirstTick)
+            {
+                this.Input.TrueUpdate();
+                this.Watchers = new WatcherCore(this.Input, (ObservableCollection<GameLocation>)this._locations);
+            }
+
+            // update
+            try
+            {
+                this.OnUpdating(this, gameTime);
+                this.PlayerId = Game1.player?.UniqueMultiplayerID;
+            }
+            finally
+            {
+                this.IsFirstTick = false;
+            }
         }
         finally
         {
-            this.IsFirstTick = false;
+            UpdateProfiler.SGameExit();
         }
+    }
+
+    /// <summary>Invoke the base <see cref="Game1.Update"/> without allocating a closure per tick.</summary>
+    /// <param name="gameTime">A snapshot of the game timing state.</param>
+    internal void RunBaseUpdate(GameTime gameTime)
+    {
+        base.Update(gameTime);
     }
 
     /// <summary>The method called to draw everything to the screen.</summary>
