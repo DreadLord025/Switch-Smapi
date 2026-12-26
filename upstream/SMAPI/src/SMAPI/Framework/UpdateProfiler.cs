@@ -76,6 +76,7 @@ internal static class UpdateProfiler
     private static long RunnerEnterTs;
     private static long SGameEnterTs;
     private static long SGameExitTs;
+    private static bool RunnerEnterPending;
 
     private static bool IsEnabled()
     {
@@ -118,8 +119,11 @@ internal static class UpdateProfiler
     /// <summary>Record the entry of <c>SGameRunner.Update</c> (the outer GameRunner.Update wrapper).</summary>
     public static void RunnerEnter()
     {
-        if (Enabled)
-            RunnerEnterTs = Stopwatch.GetTimestamp();
+        if (!Enabled)
+            return;
+        RunnerEnterTs = Stopwatch.GetTimestamp();
+        SGameExitTs = RunnerEnterTs;
+        RunnerEnterPending = true;
     }
 
     /// <summary>Record the entry of <c>SGame.Update</c>; adds the time since <see cref="RunnerEnter"/> to <see cref="UpdateProfileSlot.RunnerOuterPre"/>.</summary>
@@ -128,7 +132,12 @@ internal static class UpdateProfiler
         if (!Enabled)
             return;
         long now = Stopwatch.GetTimestamp();
-        Add(UpdateProfileSlot.RunnerOuterPre, now - RunnerEnterTs);
+        if (RunnerEnterPending)
+        {
+            // only the first game instance per GameRunner.Update: in split-screen later instances would otherwise charge the previous instance's time
+            Add(UpdateProfileSlot.RunnerOuterPre, now - RunnerEnterTs);
+            RunnerEnterPending = false;
+        }
         SGameEnterTs = now;
     }
 
@@ -149,6 +158,7 @@ internal static class UpdateProfiler
             return;
         long now = Stopwatch.GetTimestamp();
         Add(UpdateProfileSlot.RunnerOuterPost, now - SGameExitTs);
+        RunnerEnterPending = false;
         WindowTicks++;
 
         if (WindowStart == 0)
