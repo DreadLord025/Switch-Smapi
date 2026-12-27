@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using StardewModdingAPI.Framework.StateTracking.Comparers;
 using StardewValley;
@@ -13,6 +14,9 @@ internal class InventoryWatcher : BaseDisposableWatcher, ICollectionWatcher<Item
     *********/
     /// <summary>The inventory being watched.</summary>
     private readonly Inventory Inventory;
+
+    /// <summary>An optional callback invoked when a slot changes or the inventory is replaced (used for dirty tracking).</summary>
+    private readonly Action? OnChanged;
 
     /// <summary>The pairs added since the last reset.</summary>
     private readonly ISet<Item> AddedImpl = new HashSet<Item>(new ObjectReferenceComparer<Item>());
@@ -43,10 +47,12 @@ internal class InventoryWatcher : BaseDisposableWatcher, ICollectionWatcher<Item
     /// <summary>Construct an instance.</summary>
     /// <param name="name">A name which identifies what the watcher is watching, used for troubleshooting.</param>
     /// <param name="inventory">The inventory to watch.</param>
-    public InventoryWatcher(string name, Inventory inventory)
+    /// <param name="onChanged">An optional callback invoked when a change is detected (used for dirty tracking).</param>
+    public InventoryWatcher(string name, Inventory inventory, Action? onChanged = null)
     {
         this.Name = name;
         this.Inventory = inventory;
+        this.OnChanged = onChanged;
 
         inventory.OnSlotChanged += this.OnSlotChanged;
         inventory.OnInventoryReplaced += this.OnInventoryReplaced;
@@ -100,6 +106,8 @@ internal class InventoryWatcher : BaseDisposableWatcher, ICollectionWatcher<Item
             if (!oldSet.Contains(value))
                 this.Add(value);
         }
+
+        this.OnChanged?.Invoke();
     }
 
     /// <summary>A callback invoked when an entry is replaced.</summary>
@@ -111,6 +119,7 @@ internal class InventoryWatcher : BaseDisposableWatcher, ICollectionWatcher<Item
     {
         this.Remove(oldValue);
         this.Add(newValue);
+        this.OnChanged?.Invoke();
     }
 
     /// <summary>Track an added item.</summary>

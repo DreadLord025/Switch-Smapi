@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Netcode;
 
@@ -27,6 +28,9 @@ internal class NetDictionaryWatcher<TKey, TValue, TField, TSerialDict, TSelf> : 
     /// <summary>The field being watched.</summary>
     private readonly NetDictionary<TKey, TValue, TField, TSerialDict, TSelf> Field;
 
+    /// <summary>An optional callback invoked when a pair is added or removed (used for dirty tracking).</summary>
+    private readonly Action? OnChanged;
+
 
     /*********
     ** Accessors
@@ -50,10 +54,12 @@ internal class NetDictionaryWatcher<TKey, TValue, TField, TSerialDict, TSelf> : 
     /// <summary>Construct an instance.</summary>
     /// <param name="name">A name which identifies what the watcher is watching, used for troubleshooting.</param>
     /// <param name="field">The field to watch.</param>
-    public NetDictionaryWatcher(string name, NetDictionary<TKey, TValue, TField, TSerialDict, TSelf> field)
+    /// <param name="onChanged">An optional callback invoked when a change is detected (used for dirty tracking).</param>
+    public NetDictionaryWatcher(string name, NetDictionary<TKey, TValue, TField, TSerialDict, TSelf> field, Action? onChanged = null)
     {
         this.Name = name;
         this.Field = field;
+        this.OnChanged = onChanged;
 
         field.OnValueAdded += this.OnValueAdded;
         field.OnValueRemoved += this.OnValueRemoved;
@@ -95,6 +101,7 @@ internal class NetDictionaryWatcher<TKey, TValue, TField, TSerialDict, TSelf> : 
     private void OnValueAdded(TKey key, TValue value)
     {
         this.PairsAdded[key] = value;
+        this.OnChanged?.Invoke();
     }
 
     /// <summary>A callback invoked when an entry is removed from the dictionary.</summary>
@@ -103,5 +110,6 @@ internal class NetDictionaryWatcher<TKey, TValue, TField, TSerialDict, TSelf> : 
     private void OnValueRemoved(TKey key, TValue value)
     {
         this.PairsRemoved.TryAdd(key, value);
+        this.OnChanged?.Invoke();
     }
 }

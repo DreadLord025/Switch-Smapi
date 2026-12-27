@@ -100,20 +100,52 @@ internal static class UpdateProfiler
             Add(slot, Stopwatch.GetTimestamp() - startTs);
     }
 
+    /// <summary>Add elapsed ticks directly to a slot (for hot paths that only probe when <see cref="Enabled"/>).</summary>
+    /// <param name="slot">The slot identifier.</param>
+    /// <param name="elapsedTicks">The elapsed stopwatch ticks.</param>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    public static long SlotTicks(int slot)
-    {
-        return Enabled ? Totals[slot] : 0;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void Add(int slot, long elapsedTicks)
+    public static void AddTicks(int slot, long elapsedTicks)
     {
         if (elapsedTicks < 0)
             elapsedTicks = 0;
         Totals[slot] += elapsedTicks;
         if (elapsedTicks > Max[slot])
             Max[slot] = elapsedTicks;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void Add(int slot, long elapsedTicks)
+    {
+        AddTicks(slot, elapsedTicks);
+    }
+
+    /// <summary>Get (or create) the per-event statistics bucket for an event. Call only when <see cref="Enabled"/> is true.</summary>
+    /// <param name="eventName">The human-readable event name.</param>
+    public static EventStat GetEventStat(string eventName)
+    {
+        if (!Events.TryGetValue(eventName, out EventStat? stat))
+            Events[eventName] = stat = new EventStat(eventName);
+        return stat;
+    }
+
+    /// <summary>Record a completed event raise into the per-event bucket and the global raise slot.</summary>
+    /// <param name="stat">The event bucket.</param>
+    /// <param name="elapsedTicks">Total raise time.</param>
+    /// <param name="handlerCount">Number of handlers invoked.</param>
+    /// <param name="handlerTicks">Time spent inside handler delegates.</param>
+    /// <param name="loadingProgressTicks">Time spent in <c>LoadingProgress.Event</c>.</param>
+    public static void EndEvent(EventStat stat, long elapsedTicks, int handlerCount, long handlerTicks, long loadingProgressTicks)
+    {
+        if (elapsedTicks < 0)
+            elapsedTicks = 0;
+        Totals[UpdateProfileSlot.EventRaise] += elapsedTicks;
+        if (elapsedTicks > Max[UpdateProfileSlot.EventRaise])
+            Max[UpdateProfileSlot.EventRaise] = elapsedTicks;
+        stat.Raises++;
+        stat.Handlers += handlerCount;
+        stat.Ticks += elapsedTicks;
+        stat.HandlerTicks += handlerTicks;
+        stat.LoadingProgressTicks += loadingProgressTicks;
     }
 
     /// <summary>Record the entry of <c>SGameRunner.Update</c> (the outer GameRunner.Update wrapper).</summary>
@@ -184,23 +216,7 @@ internal static class UpdateProfiler
         Add(UpdateProfileSlot.GamePadsEstimate, Stopwatch.GetTimestamp() - start);
     }
 
-    /// <summary>Finish timing a managed event raise and attribute it to the event.</summary>
-    public static void EndEvent(string eventName, long startTs, int handlerCount, long handlersBefore, long loadingProgressBefore)
-    {
-        if (!Enabled)
-            return;
-        long now = Stopwatch.GetTimestamp();
-        long elapsed = now - startTs;
-        Add(UpdateProfileSlot.EventRaise, elapsed);
 
-        if (!Events.TryGetValue(eventName, out EventStat? stat))
-            Events[eventName] = stat = new EventStat(eventName);
-        stat.Raises++;
-        stat.Handlers += handlerCount;
-        stat.Ticks += elapsed;
-        stat.HandlerTicks += Totals[UpdateProfileSlot.EventHandlers] - handlersBefore;
-        stat.LoadingProgressTicks += Totals[UpdateProfileSlot.EventLoadingProgress] - loadingProgressBefore;
-    }
 
     private static void PrintWindow(long now)
     {
@@ -318,7 +334,7 @@ internal static class UpdateProfiler
         WindowGc2 = GC.CollectionCount(2);
     }
 
-    private sealed class EventStat
+    internal sealed class EventStat
     {
         public readonly string Name;
         public int Raises;

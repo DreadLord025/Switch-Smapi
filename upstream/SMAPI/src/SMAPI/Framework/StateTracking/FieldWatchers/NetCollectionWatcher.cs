@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Netcode;
 
@@ -13,6 +14,9 @@ internal class NetCollectionWatcher<TValue> : BaseDisposableWatcher, ICollection
     *********/
     /// <summary>The field being watched.</summary>
     private readonly NetCollection<TValue> Field;
+
+    /// <summary>An optional callback invoked when a value is added or removed (used for dirty tracking).</summary>
+    private readonly Action? OnChanged;
 
     /// <summary>The pairs added since the last reset.</summary>
     private readonly List<TValue> AddedImpl = [];
@@ -43,10 +47,12 @@ internal class NetCollectionWatcher<TValue> : BaseDisposableWatcher, ICollection
     /// <summary>Construct an instance.</summary>
     /// <param name="name">A name which identifies what the watcher is watching, used for troubleshooting.</param>
     /// <param name="field">The field to watch.</param>
-    public NetCollectionWatcher(string name, NetCollection<TValue> field)
+    /// <param name="onChanged">An optional callback invoked when a change is detected (used for dirty tracking).</param>
+    public NetCollectionWatcher(string name, NetCollection<TValue> field, Action? onChanged = null)
     {
         this.Name = name;
         this.Field = field;
+        this.OnChanged = onChanged;
         field.OnValueAdded += this.OnValueAdded;
         field.OnValueRemoved += this.OnValueRemoved;
     }
@@ -87,6 +93,7 @@ internal class NetCollectionWatcher<TValue> : BaseDisposableWatcher, ICollection
     private void OnValueAdded(TValue value)
     {
         this.AddedImpl.Add(value);
+        this.OnChanged?.Invoke();
     }
 
     /// <summary>A callback invoked when an entry is removed from the collection.</summary>
@@ -94,5 +101,6 @@ internal class NetCollectionWatcher<TValue> : BaseDisposableWatcher, ICollection
     private void OnValueRemoved(TValue value)
     {
         this.RemovedImpl.Add(value);
+        this.OnChanged?.Invoke();
     }
 }

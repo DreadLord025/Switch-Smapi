@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Linq;
 using System.Reflection;
 using StardewModdingAPI.Events;
@@ -32,6 +33,9 @@ internal class ManagedEvent<TEventArgs> : IManagedEvent
 
     /// <summary>Whether any of the handlers have a custom priority.</summary>
     private bool HasPriorities;
+
+    /// <summary>The profiler bucket for this event, cached on first profiled raise.</summary>
+    private UpdateProfiler.EventStat? ProfileStat;
 
 
     /*********
@@ -103,19 +107,25 @@ internal class ManagedEvent<TEventArgs> : IManagedEvent
             return;
 
         // raise event
-        long profileStart = UpdateProfiler.Begin();
-        long handlersBefore = UpdateProfiler.SlotTicks(UpdateProfileSlot.EventHandlers);
-        long loadingProgressBefore = UpdateProfiler.SlotTicks(UpdateProfileSlot.EventLoadingProgress);
+        bool profile = UpdateProfiler.Enabled;
+        long profileStart = profile ? Stopwatch.GetTimestamp() : 0;
+        long handlerTicks = 0;
+        long loadingProgressTicks = 0;
         ManagedEventHandler<TEventArgs>[] handlers = this.GetHandlers();
+        bool loadingActive = LoadingProgress.ActiveCached;
         for (int i = 0; i < handlers.Length; i++)
         {
             ManagedEventHandler<TEventArgs> handler = handlers[i];
-            long loadingProgressStart = UpdateProfiler.Begin();
-            LoadingProgress.Event(this.EventName, i + 1, handlers.Length, handler.SourceMod?.DisplayName);
-            UpdateProfiler.End(UpdateProfileSlot.EventLoadingProgress, loadingProgressStart);
+            if (loadingActive)
+            {
+                long loadingProgressStart = profile ? Stopwatch.GetTimestamp() : 0;
+                LoadingProgress.Event(this.EventName, i + 1, handlers.Length, handler.SourceMod?.DisplayName);
+                if (profile)
+                    loadingProgressTicks += Stopwatch.GetTimestamp() - loadingProgressStart;
+            }
             Context.HeuristicModsRunningCode.Push(handler.SourceMod!);
 
-            long handlerStart = UpdateProfiler.Begin();
+            long handlerStart = profile ? Stopwatch.GetTimestamp() : 0;
             try
             {
                 handler.Handler(null, args);
@@ -126,11 +136,13 @@ internal class ManagedEvent<TEventArgs> : IManagedEvent
             }
             finally
             {
-                UpdateProfiler.End(UpdateProfileSlot.EventHandlers, handlerStart);
+                if (profile)
+                    handlerTicks += Stopwatch.GetTimestamp() - handlerStart;
                 Context.HeuristicModsRunningCode.TryPop(out _);
             }
         }
-        UpdateProfiler.EndEvent(this.EventName, profileStart, handlers.Length, handlersBefore, loadingProgressBefore);
+        if (profile)
+            this.CompleteProfile(profileStart, handlers.Length, handlerTicks, loadingProgressTicks);
     }
 
     /// <summary>Raise the event and notify all handlers.</summary>
@@ -142,15 +154,15 @@ internal class ManagedEvent<TEventArgs> : IManagedEvent
             return;
 
         // raise event
-        long profileStart = UpdateProfiler.Begin();
-        long handlersBefore = UpdateProfiler.SlotTicks(UpdateProfileSlot.EventHandlers);
-        long loadingProgressBefore = UpdateProfiler.SlotTicks(UpdateProfileSlot.EventLoadingProgress);
+        bool profile = UpdateProfiler.Enabled;
+        long profileStart = profile ? Stopwatch.GetTimestamp() : 0;
+        long handlerTicks = 0;
         ManagedEventHandler<TEventArgs>[] handlers = this.GetHandlers();
         foreach (ManagedEventHandler<TEventArgs> handler in handlers)
         {
             Context.HeuristicModsRunningCode.Push(handler.SourceMod!);
 
-            long handlerStart = UpdateProfiler.Begin();
+            long handlerStart = profile ? Stopwatch.GetTimestamp() : 0;
             try
             {
                 invoke(handler.SourceMod, args => handler.Handler(null, args));
@@ -161,17 +173,35 @@ internal class ManagedEvent<TEventArgs> : IManagedEvent
             }
             finally
             {
-                UpdateProfiler.End(UpdateProfileSlot.EventHandlers, handlerStart);
+                if (profile)
+                    handlerTicks += Stopwatch.GetTimestamp() - handlerStart;
                 Context.HeuristicModsRunningCode.TryPop(out _);
             }
         }
-        UpdateProfiler.EndEvent(this.EventName, profileStart, handlers.Length, handlersBefore, loadingProgressBefore);
+        if (profile)
+            this.CompleteProfile(profileStart, handlers.Length, handlerTicks, 0);
     }
 
 
     /*********
     ** Private methods
     *********/
+    /// <summary>Record a profiled event raise into the global and per-event buckets.</summary>
+    /// <param name="profileStart">The raise start timestamp.</param>
+    /// <param name="handlerCount">The number of handlers invoked.</param>
+    /// <param name="handlerTicks">Time spent inside handler delegates.</param>
+    /// <param name="loadingProgressTicks">Time spent in <c>LoadingProgress.Event</c>.</param>
+    private void CompleteProfile(long profileStart, int handlerCount, long handlerTicks, long loadingProgressTicks)
+    {
+        long elapsed = Stopwatch.GetTimestamp() - profileStart;
+        UpdateProfiler.EventStat stat = this.ProfileStat ??= UpdateProfiler.GetEventStat(this.EventName);
+        if (handlerTicks != 0)
+            UpdateProfiler.AddTicks(UpdateProfileSlot.EventHandlers, handlerTicks);
+        if (loadingProgressTicks != 0)
+            UpdateProfiler.AddTicks(UpdateProfileSlot.EventLoadingProgress, loadingProgressTicks);
+        UpdateProfiler.EndEvent(stat, elapsed, handlerCount, handlerTicks, loadingProgressTicks);
+    }
+
     /// <summary>Log an exception from an event handler.</summary>
     /// <param name="handler">The event handler instance.</param>
     /// <param name="ex">The exception that was raised.</param>

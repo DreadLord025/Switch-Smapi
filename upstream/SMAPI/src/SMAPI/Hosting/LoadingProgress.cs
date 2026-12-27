@@ -1,4 +1,5 @@
 using System;
+using System.Diagnostics;
 
 #if STARDEWMAPI_NX_LOADING_PROGRESS
 using StardewMAPI.Nx.ModContent;
@@ -15,6 +16,14 @@ namespace StardewModdingAPI.Hosting;
 /// </summary>
 internal static class LoadingProgress
 {
+#if STARDEWMAPI_NX_LOADING_PROGRESS
+    /// <summary>Cached value of <see cref="LoadingScreen.IsActive"/> for hot event raises.</summary>
+    private static bool CachedActive;
+
+    /// <summary>The next <see cref="Stopwatch"/> timestamp at which an inactive cache is refreshed.</summary>
+    private static long NextActiveCheck;
+#endif
+
     public static bool Active
     {
         get
@@ -28,6 +37,32 @@ internal static class LoadingProgress
             {
                 return false;
             }
+#else
+            return false;
+#endif
+        }
+    }
+
+    /// <summary>Get whether the loading screen is active, cached for hot paths: when active it rechecks on every call, when inactive it rechecks at most every 250 ms.</summary>
+    public static bool ActiveCached
+    {
+        get
+        {
+#if STARDEWMAPI_NX_LOADING_PROGRESS
+            if (CachedActive)
+            {
+                CachedActive = Active;
+                NextActiveCheck = 0;
+                return CachedActive;
+            }
+
+            long now = Stopwatch.GetTimestamp();
+            if (now >= NextActiveCheck)
+            {
+                CachedActive = Active;
+                NextActiveCheck = now + (Stopwatch.Frequency / 4);
+            }
+            return CachedActive;
 #else
             return false;
 #endif

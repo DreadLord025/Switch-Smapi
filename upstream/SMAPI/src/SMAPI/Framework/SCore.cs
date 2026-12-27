@@ -723,12 +723,12 @@ internal class SCore : IDisposable
             /*********
             ** Run game update
             *********/
-            long profilePost = UpdateProfiler.Begin();
             this.Game.RunBaseUpdate(gameTime);
 
             /*********
             ** Reset crash timer
             *********/
+            long profilePost = UpdateProfiler.Begin();
             this.UpdateCrashTimer.Reset();
             UpdateProfiler.End(UpdateProfileSlot.OgPost, profilePost);
         }
@@ -1156,44 +1156,17 @@ internal class SCore : IDisposable
                     // raise location contents changed
                     if (raiseWorldEvents)
                     {
-                        foreach (LocationSnapshot locState in state.Locations.Locations)
+                        if (UpdateTuning.FastUpdate)
                         {
-                            GameLocation location = locState.Location;
-
-                            // buildings changed
-                            if (locState.Buildings.IsChanged && events.BuildingListChanged.HasListeners)
-                                events.BuildingListChanged.Raise(new BuildingListChangedEventArgs(location, locState.Buildings.Added, locState.Buildings.Removed));
-
-                            // debris changed
-                            if (locState.Debris.IsChanged && events.DebrisListChanged.HasListeners)
-                                events.DebrisListChanged.Raise(new DebrisListChangedEventArgs(location, locState.Debris.Added, locState.Debris.Removed));
-
-                            // large terrain features changed
-                            if (locState.LargeTerrainFeatures.IsChanged && events.LargeTerrainFeatureListChanged.HasListeners)
-                                events.LargeTerrainFeatureListChanged.Raise(new LargeTerrainFeatureListChangedEventArgs(location, locState.LargeTerrainFeatures.Added, locState.LargeTerrainFeatures.Removed));
-
-                            // NPCs changed
-                            if (locState.Npcs.IsChanged && events.NpcListChanged.HasListeners)
-                                events.NpcListChanged.Raise(new NpcListChangedEventArgs(location, locState.Npcs.Added, locState.Npcs.Removed));
-
-                            // objects changed
-                            if (locState.Objects.IsChanged && events.ObjectListChanged.HasListeners)
-                                events.ObjectListChanged.Raise(new ObjectListChangedEventArgs(location, locState.Objects.Added, locState.Objects.Removed));
-
-                            // chest items changed
-                            if (events.ChestInventoryChanged.HasListeners)
-                            {
-                                foreach ((Chest chest, SnapshotItemListDiff diff) in locState.ChestItems)
-                                    events.ChestInventoryChanged.Raise(new ChestInventoryChangedEventArgs(chest, location, added: diff.Added, removed: diff.Removed, quantityChanged: diff.QuantityChanged));
-                            }
-
-                            // terrain features changed
-                            if (locState.TerrainFeatures.IsChanged && events.TerrainFeatureListChanged.HasListeners)
-                                events.TerrainFeatureListChanged.Raise(new TerrainFeatureListChangedEventArgs(location, locState.TerrainFeatures.Added, locState.TerrainFeatures.Removed));
-
-                            // furniture changed
-                            if (locState.Furniture.IsChanged && events.FurnitureListChanged.HasListeners)
-                                events.FurnitureListChanged.Raise(new FurnitureListChangedEventArgs(location, locState.Furniture.Added, locState.Furniture.Removed));
+                            // only the locations whose snapshot changed this tick
+                            List<LocationSnapshot> changedLocations = state.Locations.ChangedLocations;
+                            for (int i = 0; i < changedLocations.Count; i++)
+                                this.RaiseLocationChangedEvents(changedLocations[i], events);
+                        }
+                        else
+                        {
+                            foreach (LocationSnapshot locState in state.Locations.Locations)
+                                this.RaiseLocationChangedEvents(locState, events);
                         }
                     }
 
@@ -1331,6 +1304,49 @@ internal class SCore : IDisposable
             if (!this.UpdateCrashTimer.Decrement())
                 this.ExitGameImmediately("The game crashed when updating, and SMAPI was unable to recover the game.");
         }
+    }
+
+    /// <summary>Raise the per-location list/chest change events for a location snapshot.</summary>
+    /// <param name="locState">The location snapshot to report.</param>
+    /// <param name="events">The event manager.</param>
+    private void RaiseLocationChangedEvents(LocationSnapshot locState, EventManager events)
+    {
+        GameLocation location = locState.Location;
+
+        // buildings changed
+        if (locState.Buildings.IsChanged && events.BuildingListChanged.HasListeners)
+            events.BuildingListChanged.Raise(new BuildingListChangedEventArgs(location, locState.Buildings.Added, locState.Buildings.Removed));
+
+        // debris changed
+        if (locState.Debris.IsChanged && events.DebrisListChanged.HasListeners)
+            events.DebrisListChanged.Raise(new DebrisListChangedEventArgs(location, locState.Debris.Added, locState.Debris.Removed));
+
+        // large terrain features changed
+        if (locState.LargeTerrainFeatures.IsChanged && events.LargeTerrainFeatureListChanged.HasListeners)
+            events.LargeTerrainFeatureListChanged.Raise(new LargeTerrainFeatureListChangedEventArgs(location, locState.LargeTerrainFeatures.Added, locState.LargeTerrainFeatures.Removed));
+
+        // NPCs changed
+        if (locState.Npcs.IsChanged && events.NpcListChanged.HasListeners)
+            events.NpcListChanged.Raise(new NpcListChangedEventArgs(location, locState.Npcs.Added, locState.Npcs.Removed));
+
+        // objects changed
+        if (locState.Objects.IsChanged && events.ObjectListChanged.HasListeners)
+            events.ObjectListChanged.Raise(new ObjectListChangedEventArgs(location, locState.Objects.Added, locState.Objects.Removed));
+
+        // chest items changed
+        if (events.ChestInventoryChanged.HasListeners)
+        {
+            foreach ((Chest chest, SnapshotItemListDiff diff) in locState.ChestItems)
+                events.ChestInventoryChanged.Raise(new ChestInventoryChangedEventArgs(chest, location, added: diff.Added, removed: diff.Removed, quantityChanged: diff.QuantityChanged));
+        }
+
+        // terrain features changed
+        if (locState.TerrainFeatures.IsChanged && events.TerrainFeatureListChanged.HasListeners)
+            events.TerrainFeatureListChanged.Raise(new TerrainFeatureListChangedEventArgs(location, locState.TerrainFeatures.Added, locState.TerrainFeatures.Removed));
+
+        // furniture changed
+        if (locState.Furniture.IsChanged && events.FurnitureListChanged.HasListeners)
+            events.FurnitureListChanged.Raise(new FurnitureListChangedEventArgs(location, locState.Furniture.Added, locState.Furniture.Removed));
     }
 
     /// <summary>Handle the game changing locale.</summary>

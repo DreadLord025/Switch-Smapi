@@ -2,11 +2,13 @@ using System;
 using System.Collections.Generic;
 using System.Diagnostics.CodeAnalysis;
 using System.Linq;
+using Netcode;
 using StardewModdingAPI.Enums;
 using StardewModdingAPI.Events;
 using StardewModdingAPI.Framework.StateTracking.Comparers;
 using StardewModdingAPI.Framework.StateTracking.FieldWatchers;
 using StardewValley;
+using StardewValley.Inventories;
 
 namespace StardewModdingAPI.Framework.StateTracking;
 
@@ -24,6 +26,18 @@ internal class PlayerTracker : IDisposable
 
     /// <summary>Whether <see cref="CurrentInventory"/> was collected since the last reset (fast path).</summary>
     private bool CurrentInventoryIsFresh;
+
+    /// <summary>Whether an inventory slot/stack/replacement event fired since the last reset (fast path).</summary>
+    private bool InventoryHasChanges;
+
+    /// <summary>The inventory instance the event handlers are subscribed to (fast path).</summary>
+    private Inventory? TrackedInventory;
+
+    /// <summary>Items whose stack field change events are currently subscribed (fast path).</summary>
+    private readonly HashSet<Item> SubscribedItems = new(new ObjectReferenceComparer<Item>());
+
+    /// <summary>The cached delegate subscribed to tracked items' stack field change events.</summary>
+    private readonly FieldChange<NetInt, int> StackChangedHandler;
 
     /// <summary>The player's last valid location.</summary>
     private GameLocation? LastValidLocation;
@@ -54,12 +68,15 @@ internal class PlayerTracker : IDisposable
     {
         // init player data
         this.Player = player;
+        this.StackChangedHandler = this.OnItemStackChanged;
         this.CurrentInventory = new Dictionary<Item, int>();
         this.PreviousInventory = new Dictionary<Item, int>();
-        this.CollectInventory(this.CurrentInventory);
+        this.CollectInventory(this.CurrentInventory, player.Items);
         foreach (KeyValuePair<Item, int> pair in this.CurrentInventory)
             this.PreviousInventory[pair.Key] = pair.Value;
         this.CurrentInventoryIsFresh = true;
+        if (UpdateTuning.FastUpdate)
+            this.BindInventory(player.Items);
 
         // init trackers
         this.LocationWatcher = WatcherFactory.ForReference($"player.{nameof(player.currentLocation)}", this.GetCurrentLocation);
@@ -81,39 +98,67 @@ internal class PlayerTracker : IDisposable
     /// <summary>Update the current values if needed.</summary>
     public void Update()
     {
-        // update valid location
-        this.LastValidLocation = this.GetCurrentLocation();
-
-        // update watchers
-        foreach (IWatcher watcher in this.Watchers)
-            watcher.Update();
-
-        // update inventory
-        if (UpdateTuning.FastUpdate)
+        if (!UpdateTuning.FastUpdate)
         {
-            this.CollectInventory(this.CurrentInventory);
+            // update valid location
+            this.LastValidLocation = this.GetCurrentLocation();
+
+            // update watchers
+            foreach (IWatcher watcher in this.Watchers)
+                watcher.Update();
+
+            // update inventory
+            this.CurrentInventory = this.GetInventory();
+            return;
+        }
+
+        // update valid location and the polled location watcher (the skill watchers are event-driven)
+        this.LastValidLocation = this.GetCurrentLocation();
+        this.LocationWatcher.Update();
+
+        // rebind if the game replaced the player's inventory object
+        Inventory items = this.Player.Items;
+        if (!ReferenceEquals(items, this.TrackedInventory))
+        {
+            this.UnbindInventory();
+            this.BindInventory(items);
+            this.InventoryHasChanges = true;
+            this.CurrentInventoryIsFresh = false;
+        }
+
+        // re-collect only when an inventory event fired since the last reset
+        if (this.InventoryHasChanges)
+        {
+            this.CollectInventory(this.CurrentInventory, items);
             this.CurrentInventoryIsFresh = true;
         }
-        else
-            this.CurrentInventory = this.GetInventory();
     }
 
     /// <summary>Reset all trackers so their current values are the baseline.</summary>
     public void Reset()
     {
+        if (!UpdateTuning.FastUpdate)
+        {
+            foreach (IWatcher watcher in this.Watchers)
+                watcher.Reset();
+
+            this.PreviousInventory = this.CurrentInventory;
+            return;
+        }
+
         foreach (IWatcher watcher in this.Watchers)
             watcher.Reset();
 
-        if (UpdateTuning.FastUpdate)
+        if (this.InventoryHasChanges)
         {
             // swap buffers: the collected inventory becomes the baseline, the old baseline is refilled next tick
             Dictionary<Item, int> oldPrevious = this.PreviousInventory;
             this.PreviousInventory = this.CurrentInventory;
             this.CurrentInventory = oldPrevious;
             this.CurrentInventoryIsFresh = false;
+            this.InventoryHasChanges = false;
+            this.SyncSubscriptions();
         }
-        else
-            this.PreviousInventory = this.CurrentInventory;
     }
 
     /// <summary>Get the player's current location, ignoring temporary null values.</summary>
@@ -145,13 +190,19 @@ internal class PlayerTracker : IDisposable
             return SnapshotItemListDiff.TryGetChanges(added: added, removed: removed, stackSizes: this.PreviousInventory, out changes);
         }
 
-        // fast path: compare the previous baseline with the inventory collected in Update() (no sets/arrays when unchanged)
+        // fast path: nothing changed since the last reset if no slot/replace/stack event fired
+        if (!this.InventoryHasChanges)
+        {
+            changes = null;
+            return false;
+        }
         if (!this.CurrentInventoryIsFresh)
         {
-            this.CollectInventory(this.CurrentInventory);
+            this.CollectInventory(this.CurrentInventory, this.Player.Items);
             this.CurrentInventoryIsFresh = true;
         }
 
+        // compare the previous baseline with the inventory collected in Update() (no sets/arrays when unchanged)
         List<Item>? addedItems = null;
         foreach (Item item in this.CurrentInventory.Keys)
         {
@@ -187,6 +238,9 @@ internal class PlayerTracker : IDisposable
     /// <summary>Release watchers and resources.</summary>
     public void Dispose()
     {
+        if (UpdateTuning.FastUpdate)
+            this.UnbindInventory();
+
         this.PreviousInventory.Clear();
         this.CurrentInventory.Clear();
 
@@ -198,6 +252,87 @@ internal class PlayerTracker : IDisposable
     /*********
     ** Private methods
     *********/
+    /// <summary>Handle an inventory slot change (fast path: only flags that the inventory must be re-collected).</summary>
+    private void OnInventorySlotChanged(Inventory inventory, int index, Item? oldValue, Item? newValue)
+    {
+        this.InventoryHasChanges = true;
+    }
+
+    /// <summary>Handle an inventory replacement (fast path: only flags that the inventory must be re-collected).</summary>
+    private void OnInventoryReplaced(Inventory inventory, IList<Item> oldValues, IList<Item> newValues)
+    {
+        this.InventoryHasChanges = true;
+    }
+
+    /// <summary>Handle a stack size change on a tracked item (fast path).</summary>
+    private void OnItemStackChanged(NetInt field, int oldValue, int newValue)
+    {
+        if (oldValue != newValue)
+            this.InventoryHasChanges = true;
+    }
+
+    /// <summary>Subscribe to the inventory's change events and its current items' stack changes (fast path).</summary>
+    /// <param name="items">The inventory to watch.</param>
+    private void BindInventory(Inventory items)
+    {
+        this.TrackedInventory = items;
+        items.OnSlotChanged += this.OnInventorySlotChanged;
+        items.OnInventoryReplaced += this.OnInventoryReplaced;
+        this.SubscribedItems.Clear();
+        int count = items.Count;
+        for (int i = 0; i < count; i++)
+        {
+            Item? item = items[i];
+            if (item != null && this.SubscribedItems.Add(item))
+                item.stack.fieldChangeVisibleEvent += this.StackChangedHandler;
+        }
+    }
+
+    /// <summary>Unsubscribe from the tracked inventory's events and all item stack changes (fast path).</summary>
+    private void UnbindInventory()
+    {
+        if (this.TrackedInventory is { } inventory)
+        {
+            inventory.OnSlotChanged -= this.OnInventorySlotChanged;
+            inventory.OnInventoryReplaced -= this.OnInventoryReplaced;
+            this.TrackedInventory = null;
+        }
+        if (this.SubscribedItems.Count != 0)
+        {
+            foreach (Item item in this.SubscribedItems)
+                item.stack.fieldChangeVisibleEvent -= this.StackChangedHandler;
+            this.SubscribedItems.Clear();
+        }
+    }
+
+    /// <summary>Align the item stack subscriptions with the new baseline inventory (fast path, called after reset when the inventory changed).</summary>
+    private void SyncSubscriptions()
+    {
+        if (this.SubscribedItems.Count != 0)
+        {
+            List<Item>? stale = null;
+            foreach (Item item in this.SubscribedItems)
+            {
+                if (!this.PreviousInventory.ContainsKey(item))
+                    (stale ??= []).Add(item);
+            }
+            if (stale != null)
+            {
+                foreach (Item item in stale)
+                {
+                    item.stack.fieldChangeVisibleEvent -= this.StackChangedHandler;
+                    this.SubscribedItems.Remove(item);
+                }
+            }
+        }
+
+        foreach (Item item in this.PreviousInventory.Keys)
+        {
+            if (this.SubscribedItems.Add(item))
+                item.stack.fieldChangeVisibleEvent += this.StackChangedHandler;
+        }
+    }
+
     /// <summary>Get the player's current inventory.</summary>
     private Dictionary<Item, int> GetInventory()
     {
@@ -207,15 +342,18 @@ internal class PlayerTracker : IDisposable
             .ToDictionary(n => n, n => n.Stack);
     }
 
-    /// <summary>Collect the player's current inventory into the target dictionary without LINQ allocations.</summary>
+    /// <summary>Collect the player's current inventory into the target dictionary without LINQ/enumerator allocations.</summary>
     /// <param name="target">The dictionary to clear and fill.</param>
-    private void CollectInventory(Dictionary<Item, int> target)
+    /// <param name="items">The inventory to read.</param>
+    private void CollectInventory(Dictionary<Item, int> target, Inventory items)
     {
         target.Clear();
-        foreach (Item item in this.Player.Items)
+        int count = items.Count;
+        for (int i = 0; i < count; i++)
         {
-            if (item != null && !target.ContainsKey(item))
-                target[item] = item.Stack;
+            Item? item = items[i];
+            if (item != null)
+                target.TryAdd(item, item.Stack);
         }
     }
 }

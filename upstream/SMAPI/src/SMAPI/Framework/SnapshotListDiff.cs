@@ -56,6 +56,19 @@ internal class SnapshotListDiff<T>
     /// <param name="watcher">The value watcher to snapshot.</param>
     public void Update(ICollectionWatcher<T> watcher)
     {
-        this.Update(watcher.IsChanged, watcher.Removed, watcher.Added);
+        if (watcher.IsChanged)
+            this.Update(true, watcher.Removed, watcher.Added);
+        else
+            this.Clear();
+    }
+
+    /// <summary>Mark the snapshot unchanged and drop any copied values (no-op when already empty, without touching the watcher).</summary>
+    public void Clear()
+    {
+        this.IsChanged = false;
+        if (this.RemovedImpl.Count != 0)
+            this.RemovedImpl.Clear();
+        if (this.AddedImpl.Count != 0)
+            this.AddedImpl.Clear();
     }
 }

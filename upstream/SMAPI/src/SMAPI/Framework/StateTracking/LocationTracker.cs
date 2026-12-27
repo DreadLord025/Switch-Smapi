@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Linq;
 using Microsoft.Xna.Framework;
 using StardewModdingAPI.Framework.StateTracking.FieldWatchers;
 using StardewValley;
@@ -19,6 +18,9 @@ internal class LocationTracker : IWatcher
     *********/
     /// <summary>The underlying watchers.</summary>
     private readonly List<IWatcher> Watchers = [];
+
+    /// <summary>The callback passed to the watchers/chest trackers to mark this tracker dirty (null in legacy mode).</summary>
+    private readonly Action? OnChanged;
 
 
     /*********
@@ -68,6 +70,15 @@ internal class LocationTracker : IWatcher
     /// <summary>Tracks items added or removed to chests.</summary>
     public Dictionary<Vector2, ChestTracker> ChestWatchers { get; } = new();
 
+    /// <summary>The owning world locations tracker (fast path; null until added or after removal).</summary>
+    internal WorldLocationsTracker? Owner { get; set; }
+
+    /// <summary>Whether this tracker has pending changes since its last reset (fast path).</summary>
+    internal bool IsDirty { get; private set; }
+
+    /// <summary>Whether this tracker was removed/disposed (fast path; skipped by the owner's dirty loops).</summary>
+    internal bool IsDetached { get; private set; }
+
 
     /*********
     ** Public methods
@@ -79,14 +90,18 @@ internal class LocationTracker : IWatcher
         this.Name = $"Locations.{location.NameOrUniqueName}";
         this.Location = location;
 
+        // dirty tracking callback (fast path only; null keeps the legacy behavior)
+        Action? onChanged = UpdateTuning.FastUpdate ? this.MarkDirty : null;
+        this.OnChanged = onChanged;
+
         // init watchers
-        this.BuildingsWatcher = WatcherFactory.ForNetCollection($"{this.Name}.{nameof(location.buildings)}", location.buildings);
-        this.DebrisWatcher = WatcherFactory.ForNetCollection($"{this.Name}.{nameof(location.debris)}", location.debris);
-        this.LargeTerrainFeaturesWatcher = WatcherFactory.ForNetCollection($"{this.Name}.{nameof(location.largeTerrainFeatures)}", location.largeTerrainFeatures);
-        this.NpcsWatcher = WatcherFactory.ForNetCollection($"{this.Name}.{nameof(location.characters)}", location.characters);
-        this.ObjectsWatcher = WatcherFactory.ForNetDictionary($"{this.Name}.{nameof(location.netObjects)}", location.netObjects);
-        this.TerrainFeaturesWatcher = WatcherFactory.ForNetDictionary($"{this.Name}.{nameof(location.terrainFeatures)}", location.terrainFeatures);
-        this.FurnitureWatcher = WatcherFactory.ForNetCollection($"{this.Name}.{nameof(location.furniture)}", location.furniture);
+        this.BuildingsWatcher = WatcherFactory.ForNetCollection($"{this.Name}.{nameof(location.buildings)}", location.buildings, onChanged);
+        this.DebrisWatcher = WatcherFactory.ForNetCollection($"{this.Name}.{nameof(location.debris)}", location.debris, onChanged);
+        this.LargeTerrainFeaturesWatcher = WatcherFactory.ForNetCollection($"{this.Name}.{nameof(location.largeTerrainFeatures)}", location.largeTerrainFeatures, onChanged);
+        this.NpcsWatcher = WatcherFactory.ForNetCollection($"{this.Name}.{nameof(location.characters)}", location.characters, onChanged);
+        this.ObjectsWatcher = WatcherFactory.ForNetDictionary($"{this.Name}.{nameof(location.netObjects)}", location.netObjects, onChanged);
+        this.TerrainFeaturesWatcher = WatcherFactory.ForNetDictionary($"{this.Name}.{nameof(location.terrainFeatures)}", location.terrainFeatures, onChanged);
+        this.FurnitureWatcher = WatcherFactory.ForNetCollection($"{this.Name}.{nameof(location.furniture)}", location.furniture, onChanged);
 
         this.Watchers.AddRange([
             this.BuildingsWatcher,
@@ -99,6 +114,15 @@ internal class LocationTracker : IWatcher
         ]);
 
         this.UpdateChestWatcherList(added: location.Objects.Pairs, removed: Array.Empty<KeyValuePair<Vector2, SObject>>());
+    }
+
+    /// <summary>Mark this tracker as having pending changes (fast path; called by watcher/chest callbacks).</summary>
+    internal void MarkDirty()
+    {
+        if (this.IsDirty || this.IsDetached)
+            return;
+        this.IsDirty = true;
+        this.Owner?.AddDirtyTracker(this);
     }
 
     /// <inheritdoc />
@@ -127,15 +151,20 @@ internal class LocationTracker : IWatcher
 
         foreach (ChestTracker watcher in this.ChestWatchers.Values)
             watcher.Reset();
+
+        this.IsDirty = false;
     }
 
     /// <inheritdoc />
     public void Dispose()
     {
+        this.IsDetached = true;
+        this.Owner = null;
+
         foreach (IWatcher watcher in this.Watchers)
             watcher.Dispose();
 
-        foreach (var watcher in this.ChestWatchers.Values)
+        foreach (ChestTracker watcher in this.ChestWatchers.Values)
             watcher.Dispose();
     }
 
@@ -162,7 +191,7 @@ internal class LocationTracker : IWatcher
         foreach ((Vector2 tile, SObject? obj) in added)
         {
             if (obj is Chest chest && !this.ChestWatchers.ContainsKey(tile))
-                this.ChestWatchers.Add(tile, new ChestTracker($"{this.Name}.chest({tile})", chest));
+                this.ChestWatchers.Add(tile, new ChestTracker($"{this.Name}.chest({tile})", chest, this.OnChanged));
         }
     }
 }

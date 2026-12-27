@@ -33,6 +33,9 @@ internal class WorldLocationsTracker : IWatcher
     /// <summary>The pooled list instance for <see cref="GetLocationsWhoseBuildingsChanged"/>.</summary>
     private static readonly List<LocationTracker> PooledLocationsWithBuildingsChanged = [];
 
+    /// <summary>Location trackers with pending changes since the last reset (fast path).</summary>
+    private readonly List<LocationTracker> DirtyTrackersImpl = [];
+
 
     /*********
     ** Accessors
@@ -41,7 +44,7 @@ internal class WorldLocationsTracker : IWatcher
     public string Name => nameof(WorldLocationsTracker);
 
     /// <summary>Whether locations were added or removed since the last reset.</summary>
-    public bool IsLocationListChanged => this.Added.Any() || this.Removed.Any();
+    public bool IsLocationListChanged => this.Added.Count > 0 || this.Removed.Count > 0;
 
     /// <inheritdoc />
     public bool IsChanged
@@ -64,6 +67,12 @@ internal class WorldLocationsTracker : IWatcher
 
     /// <summary>The tracked locations as a concrete dictionary view (avoids boxing the enumerator in hot loops).</summary>
     internal Dictionary<GameLocation, LocationTracker>.ValueCollection LocationTrackers => this.LocationDict.Values;
+
+    /// <summary>The location trackers with pending changes since the last reset (fast path).</summary>
+    internal List<LocationTracker> DirtyTrackers => this.DirtyTrackersImpl;
+
+    /// <summary>A counter incremented whenever a location is added to or removed from the tracked dictionary (fast path).</summary>
+    internal int LocationsVersion { get; private set; }
 
     /// <summary>The locations removed since the last update.</summary>
     public ICollection<GameLocation> Added { get; } = new HashSet<GameLocation>(new ObjectReferenceComparer<GameLocation>());
@@ -88,6 +97,45 @@ internal class WorldLocationsTracker : IWatcher
 
     /// <inheritdoc />
     public void Update()
+    {
+        if (!UpdateTuning.FastUpdate)
+        {
+            this.UpdateLegacy();
+            return;
+        }
+
+        // poll the list watchers (the game location list is event-driven; mine/volcano lists are polled)
+        this.LocationListWatcher.Update();
+        this.MineLocationListWatcher.Update();
+        this.VolcanoLocationListWatcher.Update();
+
+        // update only the locations with pending changes (chest watcher list + chest trackers)
+        List<LocationTracker> dirty = this.DirtyTrackersImpl;
+        for (int i = 0; i < dirty.Count; i++)
+        {
+            LocationTracker tracker = dirty[i];
+            if (!tracker.IsDetached)
+                tracker.Update();
+        }
+
+        // detect added/removed locations
+        this.UpdateLocationList(this.LocationListWatcher);
+        this.UpdateLocationList(this.MineLocationListWatcher);
+        this.UpdateLocationList(this.VolcanoLocationListWatcher);
+
+        // detect building changed (only dirty trackers can have a changed building watcher)
+        foreach (LocationTracker watcher in this.GetDirtyLocationsWithBuildingsChanged())
+        {
+            this.Remove(watcher.BuildingsWatcher.Removed);
+            this.Add(watcher.BuildingsWatcher.Added);
+        }
+
+        // detect building interiors changed (e.g. construction completed)
+        this.UpdateBuildingInteriors();
+    }
+
+    /// <summary>Legacy update path (used when <c>STARDEWMAPI_SMAPI_FAST_UPDATE=0</c>): updates every tracked location each tick.</summary>
+    private void UpdateLegacy()
     {
         // update watchers
         this.LocationListWatcher.Update();
@@ -121,6 +169,25 @@ internal class WorldLocationsTracker : IWatcher
         }
 
         // detect building interiors changed (e.g. construction completed)
+        this.UpdateBuildingInteriors();
+    }
+
+    /// <summary>Add/remove tracked locations when a location list watcher changed.</summary>
+    /// <typeparam name="TLocation">The tracked location type.</typeparam>
+    /// <param name="watcher">The list watcher.</param>
+    private void UpdateLocationList<TLocation>(ICollectionWatcher<TLocation> watcher)
+        where TLocation : GameLocation
+    {
+        if (watcher.IsChanged)
+        {
+            this.Remove(watcher.Removed);
+            this.Add(watcher.Added);
+        }
+    }
+
+    /// <summary>Detect building interiors changed (e.g. construction completed).</summary>
+    private void UpdateBuildingInteriors()
+    {
         foreach ((Building building, GameLocation? oldIndoors) in this.BuildingIndoors)
         {
             GameLocation? newIndoors = building.indoors.Value;
@@ -132,6 +199,13 @@ internal class WorldLocationsTracker : IWatcher
 
             this.BuildingIndoors[building] = newIndoors;
         }
+    }
+
+    /// <summary>Register a location tracker as having pending changes (fast path).</summary>
+    /// <param name="tracker">The tracker to register.</param>
+    internal void AddDirtyTracker(LocationTracker tracker)
+    {
+        this.DirtyTrackersImpl.Add(tracker);
     }
 
     /// <summary>Set the current location list as the baseline.</summary>
@@ -148,6 +222,19 @@ internal class WorldLocationsTracker : IWatcher
     public void Reset()
     {
         this.ResetLocationList();
+        if (UpdateTuning.FastUpdate)
+        {
+            List<LocationTracker> dirty = this.DirtyTrackersImpl;
+            for (int i = 0; i < dirty.Count; i++)
+            {
+                LocationTracker tracker = dirty[i];
+                if (!tracker.IsDetached)
+                    tracker.Reset();
+            }
+            dirty.Clear();
+            return;
+        }
+
         foreach (LocationTracker watcher in this.LocationDict.Values)
             watcher.Reset();
     }
@@ -232,7 +319,12 @@ internal class WorldLocationsTracker : IWatcher
 
         // add location
         this.Added.Add(location);
-        this.LocationDict[location] = new LocationTracker(location);
+        LocationTracker tracker = new LocationTracker(location);
+        tracker.Owner = this;
+        this.LocationDict[location] = tracker;
+        this.LocationsVersion++;
+        if (UpdateTuning.FastUpdate)
+            tracker.MarkDirty(); // ensure the snapshot is created for the new location
 
         // add buildings
         this.Add(location.buildings);
@@ -263,6 +355,7 @@ internal class WorldLocationsTracker : IWatcher
 
             // remove
             this.LocationDict.Remove(location);
+            this.LocationsVersion++;
             watcher.Dispose();
             this.Remove(location.buildings);
         }
@@ -279,6 +372,23 @@ internal class WorldLocationsTracker : IWatcher
         yield return this.VolcanoLocationListWatcher;
         foreach (LocationTracker watcher in this.Locations)
             yield return watcher;
+    }
+
+    /// <summary>Get the dirty locations whose building list changed, if any (fast path).</summary>
+    private List<LocationTracker> GetDirtyLocationsWithBuildingsChanged()
+    {
+        List<LocationTracker> list = WorldLocationsTracker.PooledLocationsWithBuildingsChanged;
+        list.Clear();
+
+        List<LocationTracker> dirty = this.DirtyTrackersImpl;
+        for (int i = 0; i < dirty.Count; i++)
+        {
+            LocationTracker tracker = dirty[i];
+            if (!tracker.IsDetached && tracker.BuildingsWatcher.IsChanged)
+                list.Add(tracker);
+        }
+
+        return list;
     }
 
     /// <summary>Get the locations whose building list changed, if any.</summary>
