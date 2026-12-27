@@ -37,6 +37,15 @@ internal class ManagedEvent<TEventArgs> : IManagedEvent
     /// <summary>The profiler bucket for this event, cached on first profiled raise.</summary>
     private UpdateProfiler.EventStat? ProfileStat;
 
+    /// <summary>Signature of the last repeated error logged for this event (mod + exception type/message).</summary>
+    private string? LastErrorKey;
+
+    /// <summary>The tick count when <see cref="LastErrorKey"/> was last written to the log.</summary>
+    private long LastErrorLoggedAt;
+
+    /// <summary>How many identical errors were suppressed since the last time <see cref="LastErrorKey"/> was logged.</summary>
+    private int SuppressedErrorCount;
+
 
     /*********
     ** Accessors
@@ -210,11 +219,40 @@ internal class ManagedEvent<TEventArgs> : IManagedEvent
         UpdateProfiler.EndEvent(stat, elapsed, handlerCount, handlerTicks, loadingProgressTicks);
     }
 
-    /// <summary>Log an exception from an event handler.</summary>
+    /// <summary>Minimum interval between repeated log entries for the same mod error.</summary>
+    private const int RepeatedErrorLogIntervalMs = 10_000;
+
+    /// <summary>Log an exception from an event handler, throttling identical repeated failures.</summary>
     /// <param name="handler">The event handler instance.</param>
     /// <param name="ex">The exception that was raised.</param>
     private void LogError(ManagedEventHandler<TEventArgs> handler, Exception ex)
     {
+        string errorKey = $"{handler.SourceMod?.Manifest?.UniqueID}|{ex.GetType().FullName}|{ex.Message}";
+        long now = Environment.TickCount64;
+
+        if (errorKey == this.LastErrorKey)
+        {
+            // A handler that fails identically every tick (e.g. an outdated mod calling a method missing from the
+            // game) would otherwise pay for a full stack-trace format + log write on every frame. Log it once per
+            // window and count the rest.
+            if (now - this.LastErrorLoggedAt < RepeatedErrorLogIntervalMs)
+            {
+                this.SuppressedErrorCount++;
+                return;
+            }
+
+            string suppressed = this.SuppressedErrorCount > 0
+                ? $" (same error repeated {this.SuppressedErrorCount} more time(s) in the last {Math.Max(1, (now - this.LastErrorLoggedAt) / 1000)}s; identical repeats are throttled)"
+                : "";
+            this.SuppressedErrorCount = 0;
+            this.LastErrorLoggedAt = now;
+            handler.SourceMod.LogAsMod($"This mod failed in the {this.EventName} event. Technical details{suppressed}: \n{ex.GetLogSummary()}", LogLevel.Error);
+            return;
+        }
+
+        this.LastErrorKey = errorKey;
+        this.LastErrorLoggedAt = now;
+        this.SuppressedErrorCount = 0;
         handler.SourceMod.LogAsMod($"This mod failed in the {this.EventName} event. Technical details: \n{ex.GetLogSummary()}", LogLevel.Error);
     }
 
