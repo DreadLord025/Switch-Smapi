@@ -137,7 +137,11 @@ internal class ManagedEvent<TEventArgs> : IManagedEvent
             finally
             {
                 if (profile)
-                    handlerTicks += Stopwatch.GetTimestamp() - handlerStart;
+                {
+                    long handlerElapsed = Stopwatch.GetTimestamp() - handlerStart;
+                    handlerTicks += handlerElapsed;
+                    UpdateProfiler.RecordHandler(this.EventName, handler.SourceMod?.Manifest?.UniqueID, handlerElapsed);
+                }
                 Context.HeuristicModsRunningCode.TryPop(out _);
             }
         }
@@ -174,7 +178,11 @@ internal class ManagedEvent<TEventArgs> : IManagedEvent
             finally
             {
                 if (profile)
-                    handlerTicks += Stopwatch.GetTimestamp() - handlerStart;
+                {
+                    long handlerElapsed = Stopwatch.GetTimestamp() - handlerStart;
+                    handlerTicks += handlerElapsed;
+                    UpdateProfiler.RecordHandler(this.EventName, handler.SourceMod?.Manifest?.UniqueID, handlerElapsed);
+                }
                 Context.HeuristicModsRunningCode.TryPop(out _);
             }
         }

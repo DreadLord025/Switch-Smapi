@@ -65,6 +65,8 @@ internal static class UpdateProfiler
     private static readonly long[] Max = new long[UpdateProfileSlot.Count];
     private static readonly Dictionary<string, EventStat> Events = new(StringComparer.Ordinal);
     private static readonly List<EventStat> EventScratch = new();
+    private static readonly Dictionary<string, HandlerStat> Handlers = new(StringComparer.Ordinal);
+    private static readonly List<HandlerStat> HandlerScratch = new();
     private static readonly StringBuilder Line = new(1024);
 
     private static long WindowStart;
@@ -146,6 +148,16 @@ internal static class UpdateProfiler
         stat.Ticks += elapsedTicks;
         stat.HandlerTicks += handlerTicks;
         stat.LoadingProgressTicks += loadingProgressTicks;
+    }
+
+    /// <summary>Record one mod event handler invocation into the per-(event, mod) bucket. Diagnostic only.</summary>
+    public static void RecordHandler(string eventName, string? modId, long elapsedTicks)
+    {
+        string key = string.Concat(eventName, " | ", modId ?? "?");
+        if (!Handlers.TryGetValue(key, out HandlerStat? stat))
+            Handlers[key] = stat = new HandlerStat(eventName, modId ?? "?");
+        stat.Calls++;
+        stat.Ticks += elapsedTicks;
     }
 
     /// <summary>Record the entry of <c>SGameRunner.Update</c> (the outer GameRunner.Update wrapper).</summary>
@@ -323,15 +335,60 @@ internal static class UpdateProfiler
             sb.Append(" none");
         Console.WriteLine(sb.ToString());
 
+        HandlerScratch.Clear();
+        foreach (HandlerStat handlerStat in Handlers.Values)
+        {
+            if (handlerStat.Calls > 0)
+                HandlerScratch.Add(handlerStat);
+        }
+        HandlerScratch.Sort(static (a, b) => b.Ticks.CompareTo(a.Ticks));
+
+        sb.Clear();
+        sb.Append("smapi-profile-handlers:");
+        int handlerCountOut = Math.Min(HandlerScratch.Count, 12);
+        for (int i = 0; i < handlerCountOut; i++)
+        {
+            HandlerStat handlerStat = HandlerScratch[i];
+            sb.Append(' ').Append(handlerStat.Event)
+                .Append('[').Append(handlerStat.Mod).Append("] c=").Append(handlerStat.Calls)
+                .Append(" us=").Append(Us(handlerStat.Ticks))
+                .Append(" |");
+        }
+        if (handlerCountOut == 0)
+            sb.Append(" none");
+        Console.WriteLine(sb.ToString());
+
         Array.Clear(Totals, 0, Totals.Length);
         Array.Clear(Max, 0, Max.Length);
         foreach (EventStat stat in Events.Values)
             stat.Reset();
+        foreach (HandlerStat handlerStat in Handlers.Values)
+            handlerStat.Reset();
         WindowStart = now;
         WindowTicks = 0;
         WindowGc0 = GC.CollectionCount(0);
         WindowGc1 = GC.CollectionCount(1);
         WindowGc2 = GC.CollectionCount(2);
+    }
+
+    internal sealed class HandlerStat
+    {
+        public readonly string Event;
+        public readonly string Mod;
+        public int Calls;
+        public long Ticks;
+
+        public HandlerStat(string eventName, string mod)
+        {
+            this.Event = eventName;
+            this.Mod = mod;
+        }
+
+        public void Reset()
+        {
+            this.Calls = 0;
+            this.Ticks = 0;
+        }
     }
 
     internal sealed class EventStat
