@@ -34,6 +34,8 @@ BRUTE 编译为原生 C++，不包含 Mono 运行时或托管程序集**（进�
 1.6.15.x 副本，通过 Mono AOT、MonoGame DesktopVK + Mesa NVK (Vulkan) 以及提前烘焙进去的 Mod 构建
 homebrew NRO。本仓库为其提供内嵌 SMAPI 兼容层和 Mod 加载语义。
 
+在 **StardewMAPI-nx 1.1.0（stable）** 中，内嵌层还包含脏跟踪 watchers、增量背包/箱子快照、更轻量的事件触发、重复模组错误节流（相同错误每 10 秒最多记录一次）以及可选的更新/处理器分析器。
+
 ## 目标环境
 
 | 项目 | 值 |

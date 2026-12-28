@@ -36,6 +36,8 @@ For actually running SMAPI mods on a Switch, use **StardewMAPI-nx**: it builds a
 own desktop Stardew Valley 1.6.15.x copy with Mono AOT, MonoGame DesktopVK + Mesa NVK (Vulkan) and mods baked
 in ahead of time. This repository supplies its embedded SMAPI compatibility layer and mod semantics.
 
+Included with **StardewMAPI-nx 1.1.0 (stable)**, the embedded slice also brings dirty-tracked watchers, incremental inventory/chest snapshots, leaner event raising, repeated mod-error throttling (identical failures logged once per 10 s) and the opt-in update/handler profiler.
+
 ## Target environment
 
 | Item | Value |
