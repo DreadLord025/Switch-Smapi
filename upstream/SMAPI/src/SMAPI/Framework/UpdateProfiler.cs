@@ -85,8 +85,21 @@ internal static class UpdateProfiler
         string? value = Environment.GetEnvironmentVariable(ProfileEnvVar);
         bool enabled = !string.IsNullOrEmpty(value) && value != "0";
         if (enabled)
-            Console.WriteLine($"smapi-profile: enabled ({ProfileEnvVar}={value})");
+            TryWriteLine($"smapi-profile: enabled ({ProfileEnvVar}={value})");
         return enabled;
+    }
+
+    /// <summary>Write a diagnostic line to the console; a failing/closed launcher log must never break the update/draw loop.</summary>
+    private static void TryWriteLine(string line)
+    {
+        try
+        {
+            Console.WriteLine(line);
+        }
+        catch
+        {
+            // diagnostics are best-effort
+        }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -307,7 +320,7 @@ internal static class UpdateProfiler
             .Append(" watch.snap=").Append(Us(Max[UpdateProfileSlot.WatchSnapshot]))
             .Append(" input=").Append(Us(Max[UpdateProfileSlot.OpiInput]))
             .Append(" ev.raise=").Append(Us(Max[UpdateProfileSlot.EventRaise])).Append("us");
-        Console.WriteLine(sb.ToString());
+        TryWriteLine(sb.ToString());
 
         EventScratch.Clear();
         foreach (EventStat stat in Events.Values)
@@ -333,7 +346,7 @@ internal static class UpdateProfiler
         }
         if (count == 0)
             sb.Append(" none");
-        Console.WriteLine(sb.ToString());
+        TryWriteLine(sb.ToString());
 
         HandlerScratch.Clear();
         foreach (HandlerStat handlerStat in Handlers.Values)
@@ -356,7 +369,7 @@ internal static class UpdateProfiler
         }
         if (handlerCountOut == 0)
             sb.Append(" none");
-        Console.WriteLine(sb.ToString());
+        TryWriteLine(sb.ToString());
 
         Array.Clear(Totals, 0, Totals.Length);
         Array.Clear(Max, 0, Max.Length);

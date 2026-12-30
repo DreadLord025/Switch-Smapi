@@ -211,13 +211,14 @@ public static class HarmonyPlanRegistry
 
     /// <summary>Replace the loaded plan with entries parsed from <c>patch-plan.json</c>-shaped JSON.</summary>
     /// <param name="json">The JSON array of plan entries (enum values may be strings or numbers).</param>
+    /// <returns><see langword="true"/> if the JSON was empty or parsed successfully; <see langword="false"/> if it was malformed (the registry is left empty and a diagnostic is written).</returns>
     /// <remarks>Malformed JSON is reported to the diagnostic sink and leaves the registry empty rather than crashing startup.</remarks>
-    public static void LoadFromJson(string? json)
+    public static bool LoadFromJson(string? json)
     {
         if (string.IsNullOrWhiteSpace(json))
         {
             Load(Array.Empty<HarmonyPatchPlanEntry>());
-            return;
+            return true;
         }
 
         List<HarmonyPatchPlanEntry>? entries;
@@ -232,6 +233,7 @@ public static class HarmonyPlanRegistry
         }
 
         Load(entries ?? []);
+        return entries is not null;
     }
 
     /// <summary>Remove all plan entries and the diagnostic sink (intended for tests and repeated host initialization).</summary>

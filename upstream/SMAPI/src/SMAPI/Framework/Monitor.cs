@@ -32,6 +32,9 @@ internal class Monitor : IMonitor
     /// <summary>A cache of messages that should only be logged once.</summary>
     private readonly HashSet<LogOnceCacheKey> LogOnceCache = [];
 
+    /// <summary>Synchronizes log output so background mod threads can't race the console writer, log file or LogOnce cache.</summary>
+    private readonly object Sync = new();
+
     /// <summary>Get the screen ID that should be logged to distinguish between players in split-screen mode, if any.</summary>
     private readonly Func<int?> GetScreenIdForLog;
 
@@ -103,8 +106,11 @@ internal class Monitor : IMonitor
     /// <inheritdoc />
     public void LogOnce(string message, LogLevel level = LogLevel.Trace)
     {
-        if (this.LogOnceCache.Add(new LogOnceCacheKey(message, level)))
-            this.LogImpl(this.Source, message, (ConsoleLogLevel)level);
+        lock (this.Sync)
+        {
+            if (this.LogOnceCache.Add(new LogOnceCacheKey(message, level)))
+                this.LogImpl(this.Source, message, (ConsoleLogLevel)level);
+        }
     }
 
     /// <inheritdoc />
@@ -124,14 +130,26 @@ internal class Monitor : IMonitor
     /// <summary>Write a newline to the console and log file.</summary>
     internal void Newline()
     {
+        lock (this.Sync)
+        {
 #if !SMAPI_NO_JIT
-        if (this.WriteToConsole)
-            Console.WriteLine();
+            if (this.WriteToConsole)
+            {
+                try
+                {
+                    Console.WriteLine();
+                }
+                catch
+                {
+                    // console output must never break logging
+                }
+            }
 #endif
-        this.LogFile.WriteLine("");
+            this.LogFile.WriteLine("");
 #if SMAPI_NO_JIT
-        PlatformHost.Current.LogSink?.Invoke("");
+            InvokeLogSink("");
 #endif
+        }
     }
 
     /// <summary>Log a fatal error message.</summary>
@@ -145,9 +163,12 @@ internal class Monitor : IMonitor
     /// <param name="input">The user input to log.</param>
     internal void LogUserInput(string input)
     {
-        // user input already appears in the console, so just need to write to file
-        string prefix = this.GenerateMessagePrefix(this.Source, (ConsoleLogLevel)LogLevel.Info);
-        this.LogFile.WriteLine($"{prefix} $>{input}");
+        lock (this.Sync)
+        {
+            // user input already appears in the console, so just need to write to file
+            string prefix = this.GenerateMessagePrefix(this.Source, (ConsoleLogLevel)LogLevel.Info);
+            this.LogFile.WriteLine($"{prefix} $>{input}");
+        }
     }
 
 
@@ -160,22 +181,57 @@ internal class Monitor : IMonitor
     /// <param name="level">The log level.</param>
     private void LogImpl(string source, string message, ConsoleLogLevel level)
     {
-        // generate message
-        string prefix = this.GenerateMessagePrefix(source, level);
-        string fullMessage = $"{prefix} {message}";
-        string consoleMessage = this.ShowFullStampInConsole ? fullMessage : $"[{source}] {message}";
+        lock (this.Sync)
+        {
+            // generate message
+            string prefix = this.GenerateMessagePrefix(source, level);
+            string fullMessage = $"{prefix} {message}";
+            string consoleMessage = this.ShowFullStampInConsole ? fullMessage : $"[{source}] {message}";
 
-        // write to console
-        if (this.WriteToConsole && (this.ShowTraceInConsole || level != ConsoleLogLevel.Trace || Monitor.ForceVerboseLoggingForAll || Monitor.ForceVerboseLogging.Contains(this.ModId)))
-            this.ConsoleWriter.WriteLine(consoleMessage, level);
-
-        // write to log file
-        this.LogFile.WriteLine(fullMessage);
-#if SMAPI_NO_JIT
-        // mirror to the optional host log sink
-        PlatformHost.Current.LogSink?.Invoke(fullMessage);
+            // write to console
+#if !SMAPI_NO_JIT
+            if (this.WriteToConsole && (this.ShowTraceInConsole || level != ConsoleLogLevel.Trace || Monitor.ForceVerboseLoggingForAll || Monitor.ForceVerboseLogging.Contains(this.ModId)))
+            {
+                try
+                {
+                    this.ConsoleWriter.WriteLine(consoleMessage, level);
+                }
+                catch
+                {
+                    // console output must never break error handling
+                }
+            }
 #endif
+
+            // write to log file (failure-isolated inside LogFileManager)
+            this.LogFile.WriteLine(fullMessage);
+#if SMAPI_NO_JIT
+            // mirror to the optional host log sink
+            InvokeLogSink(fullMessage);
+#endif
+
+            // surface error-level messages as a non-blocking in-game toast (full details remain in the log above)
+            if (level is ConsoleLogLevel.Error or ConsoleLogLevel.Alert or ConsoleLogLevel.Critical && !string.IsNullOrWhiteSpace(message))
+            {
+                ErrorOverlayBridge.NotifyError(string.IsNullOrWhiteSpace(source) ? "SMAPI error" : source, message);
+            }
+        }
     }
+
+#if SMAPI_NO_JIT
+    /// <summary>Forward a log line to the host sink; a failing sink must never break SMAPI logging.</summary>
+    private static void InvokeLogSink(string line)
+    {
+        try
+        {
+            PlatformHost.Current.LogSink?.Invoke(line);
+        }
+        catch
+        {
+            // a failing host log sink must never break SMAPI logging
+        }
+    }
+#endif
 
     /// <summary>Generate a message prefix for the current time.</summary>
     /// <param name="source">The name of the mod logging the message.</param>

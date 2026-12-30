@@ -125,6 +125,24 @@ internal static class LoadingProgress
 #endif
     }
 
+    public static void ShowFatal(Microsoft.Xna.Framework.Graphics.GraphicsDevice? device, string title, string message)
+    {
+#if STARDEWMAPI_NX_LOADING_PROGRESS
+        try
+        {
+            LoadingScreen.ShowFatal(device, title, message);
+        }
+        catch
+        {
+            // cosmetic only
+        }
+#else
+        _ = device;
+        _ = title;
+        _ = message;
+#endif
+    }
+
     public static void Event(string eventName, int done, int total, string? modName)
     {
 #if STARDEWMAPI_NX_LOADING_PROGRESS

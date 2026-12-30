@@ -11,6 +11,7 @@ using StardewModdingAPI.Framework.Reflection;
 using StardewModdingAPI.Framework.Rendering;
 using StardewModdingAPI.Framework.StateTracking.Snapshots;
 using StardewModdingAPI.Framework.Utilities;
+using StardewModdingAPI.Hosting;
 using StardewModdingAPI.Internal;
 using StardewModdingAPI.Utilities;
 using StardewValley;
@@ -33,11 +34,11 @@ internal class SGame : Game1
     /// <summary>The maximum number of consecutive attempts SMAPI should make to recover from a draw error.</summary>
     private readonly Countdown DrawCrashTimer = new(60); // 60 ticks = roughly one second
 
+    /// <summary>Throttles repeated identical draw-loop errors so a broken frame doesn't flood the SD log.</summary>
+    private readonly ErrorThrottle DrawErrorThrottle = new(10_000);
+
     /// <summary>Simplifies access to private game code.</summary>
     private readonly Reflector Reflection;
-
-    /// <summary>Immediately exit the game without saving. This should only be invoked when an irrecoverable fatal error happens that risks save corruption or game-breaking bugs.</summary>
-    private readonly Action<string> ExitGameImmediately;
 
     /// <summary>The initial override for <see cref="Input"/>. This value is null after initialization.</summary>
     private SInputState? InitialInput;
@@ -125,7 +126,7 @@ internal class SGame : Game1
         // init SMAPI
         this.Monitor = monitor;
         this.Reflection = reflection;
-        this.ExitGameImmediately = exitGameImmediately;
+        _ = exitGameImmediately; // no-JIT host surfaces repeated draw failures as a live toast instead of a silent exit
         this.OnUpdating = onUpdating;
         this.OnContentLoaded = onContentLoaded;
         this.OnLoadStageChanged = onLoadStageChanged;
@@ -146,9 +147,27 @@ internal class SGame : Game1
     /// <inheritdoc />
     protected override void LoadContent()
     {
-        base.LoadContent();
+        try
+        {
+            base.LoadContent();
+            this.OnContentLoaded();
+        }
+        catch (Exception ex)
+        {
+            // Startup content-pipeline failures previously aborted to the home menu with only a log line.
+            this.Monitor.Log($"The game failed to load its content: {ex.GetLogSummary()}", LogLevel.Error);
+            ErrorOverlayBridge.NotifyError("Content load failed", ex.Message, 30_000);
+            try
+            {
+                LoadingProgress.ShowFatal(this.GraphicsDevice, "CONTENT LOAD FAILED", ex.GetType().Name + ": " + ex.Message);
+            }
+            catch
+            {
+                // showing the error frame is best-effort (the device may not be ready yet)
+            }
 
-        this.OnContentLoaded();
+            throw;
+        }
     }
 
     /// <inheritdoc />
@@ -268,14 +287,24 @@ internal class SGame : Game1
         }
         catch (Exception ex)
         {
-            // log error
-            this.Monitor.Log($"An error occurred in the game's draw loop: {ex.GetLogSummary()}", LogLevel.Error);
+            // Throttle identical repeat errors so a broken frame can't flood the SD log every tick.
+            string key = ex.GetType().FullName + "|" + ex.Message;
+            if (this.DrawErrorThrottle.ShouldLog(key, out int suppressed))
+            {
+                string suppressedText = suppressed > 0
+                    ? $" (same error repeated {suppressed} more time(s) in the last 10s; identical repeats are throttled)"
+                    : "";
+                this.Monitor.Log($"An error occurred in the game's draw loop: {ex.GetLogSummary()}{suppressedText}", LogLevel.Error);
+                ErrorOverlayBridge.NotifyError("Draw error", ex.Message, 20_000);
+            }
 
-            // exit if irrecoverable
+            // Never exit silently: once the recovery budget is exhausted, show a persistent toast and keep the
+            // process alive so the player can read the error / return to the menu, then reset the budget.
             if (!this.DrawCrashTimer.Decrement())
             {
-                this.ExitGameImmediately("The game crashed when drawing, and SMAPI was unable to recover the game.");
-                return;
+                this.Monitor.LogFatal("The game crashed when drawing repeatedly, and SMAPI was unable to recover the game. Keeping the game running and showing an error toast; see the SMAPI log.");
+                ErrorOverlayBridge.Notify("Draw error - game may not recover", "Drawing failed repeatedly - see the SMAPI log", isError: true, 30_000);
+                this.DrawCrashTimer.Reset();
             }
 
             // recover draw state

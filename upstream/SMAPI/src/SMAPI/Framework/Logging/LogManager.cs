@@ -177,6 +177,8 @@ internal class LogManager : IDisposable
 #if SMAPI_NO_JIT
         // return control to the embedded host instead of reading the console or terminating the process
         this.Monitor.Log("Requesting host exit.", LogLevel.Debug);
+        // Keep the reason visible on the last presented frame / next frame if the game loop is still drawing.
+        ErrorOverlayBridge.Notify("SMAPI stopped", showMessage ? "See the SMAPI log for details" : "Game is closing - see the SMAPI log", isError: true, 30_000);
         PlatformHost.Current.Exit(0);
 #else
         Thread.Sleep(100);
@@ -213,40 +215,59 @@ internal class LogManager : IDisposable
     /// <summary>Check whether SMAPI crashed or detected an update during the last session, and display them in the SMAPI console.</summary>
     public void HandleMarkerFiles()
     {
+        // Marker bookkeeping must never abort startup: a read-only/full SD card is logged and ignored.
         // show update alert
-        if (File.Exists(Constants.UpdateMarker))
+        try
         {
-            string[] rawUpdateFound = File.ReadAllText(Constants.UpdateMarker).Split('|', 2);
-            if (SemanticVersion.TryParse(rawUpdateFound[0], out ISemanticVersion? updateFound))
+            if (File.Exists(Constants.UpdateMarker))
             {
-                if (Constants.ApiVersion.IsPrerelease() && updateFound.IsNewerThan(Constants.ApiVersion))
+                string[] rawUpdateFound = File.ReadAllText(Constants.UpdateMarker).Split('|', 2);
+                if (SemanticVersion.TryParse(rawUpdateFound[0], out ISemanticVersion? updateFound))
                 {
-                    string url = rawUpdateFound.Length > 1
-                        ? rawUpdateFound[1]
-                        : Constants.HomePageUrl;
+                    if (Constants.ApiVersion.IsPrerelease() && updateFound.IsNewerThan(Constants.ApiVersion))
+                    {
+                        string url = rawUpdateFound.Length > 1
+                            ? rawUpdateFound[1]
+                            : Constants.HomePageUrl;
 
-                    this.Monitor.Log("A new version of SMAPI was detected last time you played.", LogLevel.Error);
-                    this.Monitor.Log($"You can update to {updateFound}: {url}.", LogLevel.Error);
-                    this.Monitor.Log("Press any key to continue playing anyway. (This only appears when using a SMAPI beta.)", LogLevel.Info);
+                        this.Monitor.Log("A new version of SMAPI was detected last time you played.", LogLevel.Error);
+                        this.Monitor.Log($"You can update to {updateFound}: {url}.", LogLevel.Error);
+                        this.Monitor.Log("Press any key to continue playing anyway. (This only appears when using a SMAPI beta.)", LogLevel.Info);
 #if !SMAPI_NO_JIT
-                    Console.ReadKey();
+                        Console.ReadKey();
 #endif
+                    }
                 }
+
+                File.Delete(Constants.UpdateMarker);
             }
-            File.Delete(Constants.UpdateMarker);
+        }
+        catch (Exception ex)
+        {
+            this.Monitor.Log($"SMAPI couldn't process the update marker file: {ex.Message}", LogLevel.Warn);
         }
 
         // show details if game crashed during last session
-        if (File.Exists(Constants.FatalCrashMarker))
+        try
         {
-            this.Monitor.Log("The game crashed last time you played. If it happens repeatedly, see 'get help' on https://smapi.io.", LogLevel.Error);
-            this.Monitor.Log("If you ask for help, make sure to share your SMAPI log: https://smapi.io/log.", LogLevel.Error);
-            this.Monitor.Log("Press any key to delete the crash data and continue playing.", LogLevel.Info);
+            if (File.Exists(Constants.FatalCrashMarker))
+            {
+                this.Monitor.Log("The game crashed last time you played. If it happens repeatedly, see 'get help' on https://smapi.io.", LogLevel.Error);
+                this.Monitor.Log("If you ask for help, make sure to share your SMAPI log: https://smapi.io/log.", LogLevel.Error);
+                this.Monitor.Log("Press any key to delete the crash data and continue playing.", LogLevel.Info);
 #if !SMAPI_NO_JIT
-            Console.ReadKey();
+                Console.ReadKey();
+                File.Delete(Constants.FatalCrashLog);
 #endif
-            File.Delete(Constants.FatalCrashLog);
-            File.Delete(Constants.FatalCrashMarker);
+                // no-JIT: surface the crash as a non-blocking toast, keep the crash log for reference,
+                // and clear only the marker so the notice is shown once per crash.
+                ErrorOverlayBridge.Notify("Previous session crashed", "See SMAPI-crash.txt in the logs folder - details in the SMAPI log", isError: true, 15_000);
+                File.Delete(Constants.FatalCrashMarker);
+            }
+        }
+        catch (Exception ex)
+        {
+            this.Monitor.Log($"SMAPI couldn't process the crash marker files: {ex.Message}", LogLevel.Warn);
         }
     }
 
@@ -434,6 +455,7 @@ internal class LogManager : IDisposable
         // log skipped mods
         if (skippedMods.Any())
         {
+            ErrorOverlayBridge.Notify("Mods failed to load", $"{skippedMods.Length} mod(s) failed to load - see log", isError: true, 15_000);
             var loggedDuplicateIds = new HashSet<string>();
 
             this.Monitor.Log("   Skipped mods", LogLevel.Error);
