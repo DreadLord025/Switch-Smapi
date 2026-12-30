@@ -28,9 +28,10 @@ public static class EmbeddedEntry
         {
             string planJson = planProvider.HarmonyPlanJson;
             bool parsed = HarmonyPlanRegistry.LoadFromJson(planJson);
-            if (!parsed || (!string.IsNullOrWhiteSpace(planJson) && HarmonyPlanRegistry.Entries.Count == 0))
+            // An empty plan ("[]") is normal when no mod has pre-applied Harmony patches;
+            // only a plan that fails to parse is an error worth a startup toast.
+            if (!parsed)
             {
-                // A malformed/empty plan silently disables every pre-planned patch; surface it as a startup toast.
                 ErrorOverlayBridge.Notify("Harmony plan error", "Baked Harmony patch plan failed to load - patches may not apply. See the SMAPI log.", isError: true, 20_000);
             }
         }
