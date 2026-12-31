@@ -125,6 +125,55 @@ internal static class LoadingProgress
 #endif
     }
 
+    /// <summary>Start a loading-screen session (if a device is available) and draw its first frame.</summary>
+    public static void Show(Microsoft.Xna.Framework.Graphics.GraphicsDevice? device, string title, string subtitle)
+    {
+#if STARDEWMAPI_NX_LOADING_PROGRESS
+        try
+        {
+            LoadingScreen.Show(device, title, subtitle);
+        }
+        catch
+        {
+            // cosmetic only
+        }
+#else
+        _ = device;
+        _ = title;
+        _ = subtitle;
+#endif
+    }
+
+    /// <summary>Pin the active loading session open across normal game draws (balanced with <see cref="Release"/>).</summary>
+    public static void Hold()
+    {
+#if STARDEWMAPI_NX_LOADING_PROGRESS
+        try
+        {
+            LoadingScreen.Hold();
+        }
+        catch
+        {
+            // cosmetic only
+        }
+#endif
+    }
+
+    /// <summary>Release a hold created by <see cref="Hold"/>.</summary>
+    public static void Release()
+    {
+#if STARDEWMAPI_NX_LOADING_PROGRESS
+        try
+        {
+            LoadingScreen.Release();
+        }
+        catch
+        {
+            // cosmetic only
+        }
+#endif
+    }
+
     public static void ShowFatal(Microsoft.Xna.Framework.Graphics.GraphicsDevice? device, string title, string message)
     {
 #if STARDEWMAPI_NX_LOADING_PROGRESS

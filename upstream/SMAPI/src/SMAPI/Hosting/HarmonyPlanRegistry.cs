@@ -189,17 +189,23 @@ public static class HarmonyPlanRegistry
     {
         ArgumentNullException.ThrowIfNull(entries);
 
-        HarmonyPatchPlanEntry[] array = entries.ToArray();
+        HarmonyPatchPlanEntry[] rawEntries = entries.ToArray();
         Dictionary<(string Owner, string Target, HarmonyPatchKind Kind), List<HarmonyPatchPlanEntry>> index = new();
+        var cleanedEntries = new List<HarmonyPatchPlanEntry>(rawEntries.Length);
 
-        foreach (HarmonyPatchPlanEntry entry in array)
+        foreach (HarmonyPatchPlanEntry entry in rawEntries)
         {
+            if (entry is null)
+                continue; // tolerate a null entry instead of crashing the host during plan loading
+
+            cleanedEntries.Add(entry);
             var key = (entry.EffectiveOwner, NormalizeTarget(entry.Target), entry.Kind);
             if (!index.TryGetValue(key, out List<HarmonyPatchPlanEntry>? list))
                 index[key] = list = new List<HarmonyPatchPlanEntry>();
             list.Add(entry);
         }
 
+        HarmonyPatchPlanEntry[] array = cleanedEntries.ToArray();
         lock (Sync)
         {
             EntriesImpl = array;
@@ -221,19 +227,24 @@ public static class HarmonyPlanRegistry
             return true;
         }
 
-        List<HarmonyPatchPlanEntry>? entries;
+        HarmonyPatchPlanEntry?[]? entries;
         try
         {
-            entries = JsonConvert.DeserializeObject<List<HarmonyPatchPlanEntry>>(json, JsonSettings);
+            entries = JsonConvert.DeserializeObject<HarmonyPatchPlanEntry?[]>(json, JsonSettings);
+            if (entries is null)
+                throw new JsonException("The plan JSON is null.");
+            if (Array.Exists(entries, entry => entry is null))
+                throw new JsonException("The plan contains null entries.");
+
+            Load(Array.ConvertAll(entries, entry => entry!));
+            return true;
         }
         catch (Exception ex)
         {
             WriteDiagnostic($"Failed to parse the baked Harmony patch plan; no patches are registered. Error: {ex.Message}");
-            entries = null;
+            Load(Array.Empty<HarmonyPatchPlanEntry>());
+            return false;
         }
-
-        Load(entries ?? []);
-        return entries is not null;
     }
 
     /// <summary>Remove all plan entries and the diagnostic sink (intended for tests and repeated host initialization).</summary>
@@ -290,7 +301,7 @@ public static class HarmonyPlanRegistry
         if (!string.IsNullOrWhiteSpace(patchMethod))
         {
             selected = matches.FirstOrDefault(p => string.Equals(p.PatchMethod, patchMethod, StringComparison.Ordinal))
-                ?? matches.FirstOrDefault(p => p.PatchMethod.EndsWith(patchMethod, StringComparison.Ordinal))
+                ?? matches.FirstOrDefault(p => p.PatchMethod?.EndsWith(patchMethod, StringComparison.Ordinal) == true)
                 ?? matches[0];
         }
         else

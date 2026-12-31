@@ -162,8 +162,17 @@ internal class SCore : IDisposable
     /// <summary>Throttles repeated identical base-update error logs.</summary>
     private readonly ErrorThrottle BaseUpdateErrorThrottle = new(10_000);
 
+    /// <summary>Throttles repeated identical save-failure logs.</summary>
+    private readonly ErrorThrottle SaveErrorThrottle = new(10_000);
+
     /// <summary>Number of consecutive ticks where the game's base update threw.</summary>
     private int BaseUpdateErrorStreak;
+
+    /// <summary>Whether the persistent base-update failure was already reported for the current failure streak.</summary>
+    private bool BaseUpdateCrashReported;
+
+    /// <summary>Whether the persistent overridden-update failure was already reported for the current failure streak.</summary>
+    private bool UpdateCrashReported;
 
     /// <summary>The game mode observed on the previous per-instance update tick (used to detect a save failure transition to mode 9).</summary>
     private byte PreviousGameMode;
@@ -174,8 +183,26 @@ internal class SCore : IDisposable
     /// <summary>The maximum time a save-load step may stay unchanged before the pump is aborted to the title screen.</summary>
     private const int LoaderStallTimeoutMs = 30_000;
 
-    /// <summary>Whether the loading-screen save stage was already announced for the current loader session.</summary>
+    /// <summary>Whether a loader pump session is active (state survives frame yields so the stall watchdog accumulates across ticks).</summary>
     private bool LoaderPumpStarted;
+
+    /// <summary>The <c>Game1.currentLoader</c> instance being pumped, used to detect a new loader session.</summary>
+    private object? LoaderPumpLoader;
+
+    /// <summary>The last <c>currentLoader.Current</c> step observed in the active loader session.</summary>
+    private int? LoaderLastStep;
+
+    /// <summary>The monotonic timestamp when <see cref="LoaderLastStep"/> last changed.</summary>
+    private long LoaderLastStepChangedAt;
+
+    /// <summary>Whether the "yielding the frame" message was already logged for the current loader session.</summary>
+    private bool LoaderYieldLogged;
+
+    /// <summary>Whether the loading screen is pinned open by the current loader session.</summary>
+    private bool LoaderPumpHeld;
+
+    /// <summary>Whether <see cref="LoadStage.SaveParsed"/> was already raised for the current loader session.</summary>
+    private bool LoaderSaveParsed;
 
     /// <summary>A list of queued commands to parse and execute.</summary>
     private readonly CommandQueue RawCommandQueue = new();
@@ -448,6 +475,8 @@ internal class SCore : IDisposable
             this.ExitState = isError ? ExitState.Crash : ExitState.GameExit;
         this.ContentCore?.Dispose();
         this.Game?.Dispose();
+        if (!isError)
+            this.LogManager.ClearCrashMarker(); // a clean exit must not leave a stale "previous session crashed" marker
         this.LogManager.Dispose(); // dispose last to allow for any last-second log messages
 
         // clean up SDK
@@ -871,40 +900,63 @@ internal class SCore : IDisposable
             // Run async tasks synchronously to avoid issues due to mod events triggering
             // concurrently with game code. The pump is bounded per tick and has a stall watchdog so
             // a stalled load task can never hard-freeze the main thread silently.
-            bool saveParsed = false;
+            bool loadYielded = false;
             if (Game1.currentLoader != null)
             {
-                this.Monitor.Log("Game loader synchronizing...", Monitor.ContextLogLevel);
-                if (!this.LoaderPumpStarted)
+                if (!this.LoaderPumpStarted || !ReferenceEquals(this.LoaderPumpLoader, Game1.currentLoader))
                 {
+                    this.EndLoaderPumpSession();
                     this.LoaderPumpStarted = true;
-                    LoadingProgress.Stage("LOADING SAVE", "PREPARING SAVE DATA - PLEASE WAIT");
+                    this.LoaderPumpLoader = Game1.currentLoader;
+                    this.LoaderLastStep = null;
+                    this.LoaderSaveParsed = false;
+                    this.LoaderYieldLogged = false;
+                    this.LoaderLastStepChangedAt = Environment.TickCount64;
+
+                    // Keep the loading screen visible across frame draws while the pump yields, and start a
+                    // "LOADING SAVE" session immediately so the save read/deserialize phase is covered too.
+                    LoadingProgress.Hold();
+                    this.LoaderPumpHeld = true;
+                    this.ShowSaveLoadingScreen();
+                    ErrorOverlayBridge.DismissAll(); // stale toasts from the previous session must not leak into a new load
+                    this.Monitor.Log("Game loader synchronizing...", Monitor.ContextLogLevel);
                 }
+                else if (!LoadingProgress.Active)
+                {
+                    this.ShowSaveLoadingScreen();
+                }
+
                 bool loadFailed = false;
                 bool loadTimedOut = false;
-                int? lastStep = null;
-                long lastStepChangedAt = Environment.TickCount64;
                 int iterations = 0;
 
                 try
                 {
                     while (true)
                     {
+                        // Check the watchdog on every tick before calling into the game, so a stalled load that
+                        // keeps yielding frames still times out instead of restarting its 30 s budget each tick.
+                        if (Environment.TickCount64 - this.LoaderLastStepChangedAt >= LoaderStallTimeoutMs)
+                        {
+                            loadTimedOut = true;
+                            break;
+                        }
+
                         Game1.game1.UpdateTitleScreenDuringLoadingMode();
                         SCore.ProcessTicksElapsed++;
 
                         // raise load stage changed
                         int? step = Game1.currentLoader?.Current;
-                        if (step != lastStep)
+                        if (step != this.LoaderLastStep)
                         {
-                            lastStep = step;
-                            lastStepChangedAt = Environment.TickCount64;
+                            this.LoaderLastStep = step;
+                            this.LoaderLastStepChangedAt = Environment.TickCount64;
                         }
 
                         switch (step)
                         {
-                            case 20 when (!saveParsed && SaveGame.loaded != null):
-                                saveParsed = true;
+                            case 20 when (!this.LoaderSaveParsed && SaveGame.loaded != null):
+                                this.LoaderSaveParsed = true;
                                 this.OnLoadStageChanged(LoadStage.SaveParsed);
                                 break;
 
@@ -926,8 +978,7 @@ internal class SCore : IDisposable
                             break; // done
 
                         iterations++;
-                        long nowMs = Environment.TickCount64;
-                        if (nowMs - lastStepChangedAt >= LoaderStallTimeoutMs)
+                        if (Environment.TickCount64 - this.LoaderLastStepChangedAt >= LoaderStallTimeoutMs)
                         {
                             loadTimedOut = true;
                             break;
@@ -937,10 +988,16 @@ internal class SCore : IDisposable
                         {
                             // Yield the frame so the applet keeps drawing/polling HOME while the background load task runs;
                             // the next update tick resumes the pump.
-                            this.Monitor.Log("Game loader still running; yielding the frame until the load task finishes.", Monitor.ContextLogLevel);
-                            this.UpdateCrashTimer.Reset();
-                            UpdateProfiler.End(UpdateProfileSlot.OpiSpecial, profileStart);
-                            return;
+                            if (!this.LoaderYieldLogged)
+                            {
+                                this.LoaderYieldLogged = true;
+                                this.Monitor.VerboseLog("Game loader still running; yielding the frame until the load task finishes.");
+                            }
+
+                            // Fall through to the loading-mode base update below so the title screen keeps updating
+                            // while the load task runs on its worker thread; the next tick resumes the pump.
+                            loadYielded = true;
+                            break;
                         }
                     }
                 }
@@ -951,35 +1008,42 @@ internal class SCore : IDisposable
                     ErrorOverlayBridge.Notify("Save load failed", "Could not load the save - returning to title. See the SMAPI log.", isError: true, 25_000);
                 }
 
-                if (loadTimedOut)
+                if (!loadYielded)
                 {
-                    this.Monitor.Log($"Save load timed out after {LoaderStallTimeoutMs / 1000}s without progress; returning to the title screen.", LogLevel.Error);
-                    ErrorOverlayBridge.Notify("Save load timed out", "Returning to title - see the SMAPI log", isError: true, 25_000);
-                    this.ClearCurrentLoaderAndReturnToTitle();
-                }
-                else if (loadFailed)
-                {
-                    this.ClearCurrentLoaderAndReturnToTitle();
-                }
-                else if (Game1.currentLoader is null && Game1.gameMode != Game1.playingGameMode)
-                {
-                    // The loader finished but the game never entered playing mode: the save is corrupt or rejected.
-                    string detail = "";
-                    try
+                    if (loadTimedOut)
                     {
-                        detail = Game1.debugOutput ?? "";
+                        this.Monitor.Log($"Save load timed out after {LoaderStallTimeoutMs / 1000}s without progress; returning to the title screen.", LogLevel.Error);
+                        ErrorOverlayBridge.Notify("Save load timed out", "Returning to title - see the SMAPI log", isError: true, 25_000);
+                        this.ClearCurrentLoaderAndReturnToTitle();
                     }
-                    catch
+                    else if (loadFailed)
                     {
-                        // game field unavailable; use generic summary
+                        this.ClearCurrentLoaderAndReturnToTitle();
+                    }
+                    else if (Game1.currentLoader is null && Game1.gameMode != Game1.playingGameMode)
+                    {
+                        // The loader finished but the game never entered playing mode: the save is corrupt or rejected.
+                        string detail = "";
+                        try
+                        {
+                            detail = Game1.debugOutput ?? "";
+                        }
+                        catch
+                        {
+                            // game field unavailable; use generic summary
+                        }
+
+                        this.Monitor.Log($"Save failed to load: {(detail.Length > 0 ? detail : "unknown error (see previous log lines)")}", LogLevel.Error);
+                        ErrorOverlayBridge.Notify("Save failed to load", detail.Length > 0 ? detail : "Could not load the save - returning to title. See the SMAPI log.", isError: true, 25_000);
                     }
 
-                    this.Monitor.Log($"Save failed to load: {(detail.Length > 0 ? detail : "unknown error (see previous log lines)")}", LogLevel.Error);
-                    ErrorOverlayBridge.Notify("Save failed to load", detail.Length > 0 ? detail : "Could not load the save - returning to title. See the SMAPI log.", isError: true, 25_000);
+                    this.Monitor.Log("Game loader done.", Monitor.ContextLogLevel);
+                    this.EndLoaderPumpSession();
                 }
-
-                this.Monitor.Log("Game loader done.", Monitor.ContextLogLevel);
-                this.LoaderPumpStarted = false;
+            }
+            else if (this.LoaderPumpStarted)
+            {
+                this.EndLoaderPumpSession();
             }
 
             // Detect a save failure transition: vanilla leaves gameMode == 9 and writes the reason to debugOutput
@@ -994,11 +1058,21 @@ internal class SCore : IDisposable
                     ErrorOverlayBridge.Notify("Save failed", "Progress was NOT saved - details in the SMAPI log", isError: true, 25_000);
 
                     // Vanilla leaves gameMode at 9 after a failed save, which pauses gameplay; restore playing mode
-                    // (and close a stuck save menu) so the player can keep playing after seeing the error.
+                    // (and release a stuck save menu, including the one owned by ShippingMenu) so the player can keep playing.
+                    this.CloseStuckSaveMenu();
+                    this.ClearSaveEventLatches(instance);
                     try
                     {
-                        if (Game1.activeClickableMenu is SaveGameMenu failedMenu)
-                            failedMenu.exitThisMenu(false);
+                        SaveGame.IsProcessing = false;
+                    }
+                    catch
+                    {
+                        // best-effort recovery
+                    }
+
+                    try
+                    {
+                        Game1.game1.IsSaving = false;
                     }
                     catch
                     {
@@ -1047,6 +1121,12 @@ internal class SCore : IDisposable
                 return;
             }
 
+            if (loadYielded)
+            {
+                UpdateProfiler.End(UpdateProfileSlot.OpiSpecial, profileStart);
+                return;
+            }
+
             // Raise minimal events while saving.
             // While the game is writing to the save file in the background, mods can unexpectedly
             // fail since they don't have exclusive access to resources (e.g. collection changed
@@ -1077,8 +1157,20 @@ internal class SCore : IDisposable
                 events.UnvalidatedUpdateTicking.RaiseEmpty();
                 UpdateProfiler.End(UpdateProfileSlot.TickPre, profileTickPre);
                 long profileUpdate = UpdateProfiler.Begin();
-                instance.RunBaseUpdate(gameTime);
+                Exception? saveError = null;
+                try
+                {
+                    instance.RunBaseUpdate(gameTime);
+                }
+                catch (Exception ex)
+                {
+                    // A faulted save task / serializer exception must not escape this branch (the generic
+                    // base-update catch is after the early return): recover the stuck save UI here.
+                    saveError = ex;
+                }
                 UpdateProfiler.End(UpdateProfileSlot.GameUpdate, profileUpdate);
+                if (saveError is not null)
+                    this.RecoverFailedSave(instance, saveError);
                 long profileTickPost = UpdateProfiler.Begin();
                 events.UnvalidatedUpdateTicked.RaiseEmpty();
                 UpdateProfiler.End(UpdateProfileSlot.TickPost, profileTickPost);
@@ -1426,37 +1518,34 @@ internal class SCore : IDisposable
                     instance.RunBaseUpdate(gameTime);
                     UpdateProfiler.End(UpdateProfileSlot.GameUpdate, profileUpdate);
                     this.BaseUpdateErrorStreak = 0;
+                    this.BaseUpdateCrashReported = false;
                 }
                 catch (Exception ex)
                 {
                     this.BaseUpdateErrorStreak++;
-                    string key = "base|" + ex.GetType().FullName + "|" + ex.Message;
-                    if (this.BaseUpdateErrorThrottle.ShouldLog(key, out int suppressed))
-                    {
-                        string suppressedText = suppressed > 0 ? $" (same error repeated {suppressed} more time(s) in the last 10s; repeats are throttled)" : "";
-                        this.LogManager.MonitorForGame.Log($"An error occurred in the base update loop: {ex.GetLogSummary()}{suppressedText}", LogLevel.Error);
-                        ErrorOverlayBridge.NotifyError("Game error", ex.Message, 15_000);
-                    }
 
-                    // A faulted save task / serializer exception would otherwise leave SaveGameMenu stuck on
-                    // "Saving..." forever: show the error and close the save menu so the player can continue.
+                    // A faulted save task / serializer exception would otherwise leave SaveGameMenu (or the
+                    // nested SaveGameMenu of ShippingMenu) stuck on "Saving..." forever: show one save-error
+                    // toast, clear the save-event latches and close the stuck menu so the player can continue.
                     if (Context.IsSaving())
                     {
-                        ErrorOverlayBridge.Notify("Save failed", "Saving failed - progress was NOT saved. See the SMAPI log.", isError: true, 30_000);
-                        try
+                        this.RecoverFailedSave(instance, ex);
+                    }
+                    else
+                    {
+                        string key = "base|" + ex.GetType().FullName + "|" + ex.Message;
+                        if (this.BaseUpdateErrorThrottle.ShouldLog(key, out int suppressed))
                         {
-                            if (Game1.activeClickableMenu is SaveGameMenu menu)
-                                menu.exitThisMenu(false);
-                        }
-                        catch (Exception closeEx)
-                        {
-                            this.Monitor.Log($"Could not close the save menu after a save error: {closeEx.Message}", LogLevel.Warn);
+                            string suppressedText = suppressed > 0 ? $" (same error repeated {suppressed} more time(s) in the last 10s; repeats are throttled)" : "";
+                            this.LogManager.MonitorForGame.Log($"An error occurred in the base update loop: {ex.GetLogSummary()}{suppressedText}", LogLevel.Error);
+                            ErrorOverlayBridge.NotifyError("Game error", ex.Message, 15_000);
                         }
                     }
 
-                    if (this.BaseUpdateErrorStreak >= 60)
+                    // Report a persistent update failure once per streak (not every 60 failing ticks).
+                    if (this.BaseUpdateErrorStreak >= 60 && !this.BaseUpdateCrashReported)
                     {
-                        this.BaseUpdateErrorStreak = 0;
+                        this.BaseUpdateCrashReported = true;
                         this.Monitor.LogFatal("The game crashed when updating (the base update loop failed 60 times in a row). Keeping the game running and showing an error toast; see the SMAPI log.");
                         ErrorOverlayBridge.Notify("Game update error", "Update failed repeatedly - see the SMAPI log", isError: true, 30_000);
                         this.LogManager.WriteCrashLog();
@@ -1476,6 +1565,7 @@ internal class SCore : IDisposable
             *********/
             long profileTail = UpdateProfiler.Begin();
             this.UpdateCrashTimer.Reset();
+            this.UpdateCrashReported = false;
             UpdateProfiler.End(UpdateProfileSlot.OpiTail, profileTail);
         }
         catch (Exception ex)
@@ -1492,7 +1582,11 @@ internal class SCore : IDisposable
             // report a persistent failure with a live toast instead of exiting silently; keep the game running
             if (!this.UpdateCrashTimer.Decrement())
             {
-                this.ReportUpdateCrash("The game crashed when updating, and SMAPI was unable to recover the game.");
+                if (!this.UpdateCrashReported)
+                {
+                    this.UpdateCrashReported = true;
+                    this.ReportUpdateCrash("The game crashed when updating, and SMAPI was unable to recover the game.");
+                }
                 this.UpdateCrashTimer.Reset();
             }
         }
@@ -1603,6 +1697,7 @@ internal class SCore : IDisposable
             case LoadStage.None:
                 this.JustReturnedToTitle = true;
                 this.UpdateWindowTitles();
+                ErrorOverlayBridge.DismissAll();
                 break;
 
             case LoadStage.Loaded:
@@ -1804,9 +1899,9 @@ internal class SCore : IDisposable
 
         // load user settings (a broken user override is quarantined and skipped instead of aborting launch)
         if (File.Exists(Constants.ApiUserConfigPath))
-            this.TryPopulateUserConfig(Constants.ApiUserConfigPath, settings, deserializerSettings);
+            settings = this.TryPopulateUserConfig(Constants.ApiUserConfigPath, settings, deserializerSettings);
         if (File.Exists(Constants.ApiModGroupConfigPath))
-            this.TryPopulateUserConfig(Constants.ApiModGroupConfigPath, settings, deserializerSettings);
+            settings = this.TryPopulateUserConfig(Constants.ApiModGroupConfigPath, settings, deserializerSettings);
         if (this.OverrideDeveloperMode.HasValue)
             settings.OverrideDeveloperMode(this.OverrideDeveloperMode.Value);
 #if SMAPI_NO_JIT
@@ -1853,22 +1948,32 @@ internal class SCore : IDisposable
         }
     }
 
-    /// <summary>Populate <paramref name="settings"/> from a user override file; validate JSON syntax first, and quarantine + report malformed files instead of aborting launch.</summary>
-    private void TryPopulateUserConfig(string path, SConfig settings, JsonSerializerSettings deserializerSettings)
+    /// <summary>Populate a copy of <paramref name="settings"/> from a user override file; validate JSON syntax first, and quarantine + report malformed files instead of aborting launch or partially applying the override.</summary>
+    /// <param name="path">The user override file path.</param>
+    /// <param name="settings">The base settings to use when the override is absent, empty or invalid.</param>
+    /// <param name="deserializerSettings">The JSON deserializer settings.</param>
+    /// <returns>The settings with the override fully applied, or the unchanged base <paramref name="settings"/> when the override is invalid.</returns>
+    private SConfig TryPopulateUserConfig(string path, SConfig settings, JsonSerializerSettings deserializerSettings)
     {
         try
         {
             string text = File.ReadAllText(path);
             if (string.IsNullOrWhiteSpace(text))
-                return;
+                return settings;
 
             Newtonsoft.Json.Linq.JToken.Parse(text); // syntax check before touching the active settings
-            JsonConvert.PopulateObject(text, settings, deserializerSettings);
+
+            // populate a clone first so a type mismatch on a later property cannot leave earlier properties applied
+            SConfig candidate = JsonConvert.DeserializeObject<SConfig>(JsonConvert.SerializeObject(settings), deserializerSettings)
+                ?? throw new InvalidOperationException("The base SMAPI settings couldn't be cloned.");
+            JsonConvert.PopulateObject(text, candidate, deserializerSettings);
+            return candidate;
         }
         catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException or NotSupportedException or ArgumentException or InvalidOperationException)
         {
             string? backup = TryQuarantineConfigFile(path);
             this.ReportConfigProblem($"Ignoring invalid SMAPI user config file '{path}': {ex.Message}.{(backup != null ? $" The broken file was moved to '{backup}'." : "")} Continuing with the base settings.");
+            return settings;
         }
     }
 
@@ -2024,6 +2129,7 @@ internal class SCore : IDisposable
         // perform cleanup
         this.Multiplayer.CleanupOnMultiplayerExit();
         this.ContentCore.OnReturningToTitleScreen();
+        ErrorOverlayBridge.DismissAll(); // old error/warning toasts must not survive returning to title
     }
 
     /// <summary>Raised before the game exits.</summary>
@@ -2559,10 +2665,8 @@ internal class SCore : IDisposable
         // unlock content packs
         this.ModRegistry.AreAllModsLoaded = true;
 
-        // log mod info
+        // log mod info (the skipped-mods summary toast is emitted once by LogManager.LogModWarnings)
         this.LogManager.LogModInfo(loaded, loadedContentPacks, loadedMods, skippedMods.ToArray(), this.Settings.ParanoidWarnings, this.Settings.LogTechnicalDetailsForBrokenMods, this.Settings.FixHarmony);
-        if (skippedMods.Count > 0)
-            ErrorOverlayBridge.Notify("Mods failed to load", $"{skippedMods.Count} mod(s) failed to load - see log", isError: true, 15_000);
 
         // initialize translations
         LoadingProgress.Stage("LOADING STARDEW VALLEY", "PREPARING MODS AND TRANSLATIONS");
@@ -2588,7 +2692,7 @@ internal class SCore : IDisposable
                 }
                 catch (Exception ex)
                 {
-                    metadata.LogAsMod($"Mod crashed on entry and might not work correctly. Technical details:\n{ex.GetLogSummary()}", LogLevel.Error);
+                    metadata.LogAsModWithoutToast($"Mod crashed on entry and might not work correctly. Technical details:\n{ex.GetLogSummary()}", LogLevel.Error);
                     ErrorOverlayBridge.Notify("Mod crashed: " + metadata.DisplayName, "Crashed on entry - see the SMAPI log", isError: true, 15_000);
                 }
 
@@ -2751,6 +2855,19 @@ internal class SCore : IDisposable
         // load as content pack
         if (mod.IsContentPack)
         {
+            // The parent mod may have failed earlier in TryLoadMod (missing folder, invalid entry, ...);
+            // a content pack whose parent isn't loaded must be skipped instead of left registered.
+            string? parentId = manifest.ContentPackFor?.UniqueID;
+            if (string.IsNullOrWhiteSpace(parentId) || this.ModRegistry.Get(parentId) == null)
+            {
+                string parentName = parentId is not null
+                    ? mods.FirstOrDefault(otherMod => otherMod.HasId(parentId))?.DisplayName ?? parentId
+                    : "unknown";
+                errorReasonPhrase = $"it needs the '{parentName}' mod, which couldn't be loaded.";
+                failReason = ModFailReason.MissingDependencies;
+                return false;
+            }
+
             IMonitor monitor = this.LogManager.GetMonitor(manifest.UniqueID, mod.DisplayName);
             GameContentHelper gameContentHelper = new(this.ContentCore, mod, mod.DisplayName, monitor, this.Reflection);
             IModContentHelper modContentHelper = new ModContentHelper(this.ContentCore, mod.DirectoryPath, mod, mod.DisplayName, gameContentHelper.GetUnderlyingContentManager(), this.Reflection);
@@ -3031,6 +3148,7 @@ internal class SCore : IDisposable
     private void ReloadTranslations(IEnumerable<IModMetadata> mods)
     {
         // core SMAPI translations
+        try
         {
             var translations = this.ReadTranslationFiles(Path.Combine(Constants.InternalFilesPath, "i18n"), out IList<string> errors);
             if (errors.Any() || !translations.Any())
@@ -3041,26 +3159,45 @@ internal class SCore : IDisposable
             }
             this.Translator.SetTranslations(translations);
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
+        {
+            this.Monitor.Log($"SMAPI couldn't load its core translations: {ex.Message}", LogLevel.Warn);
+        }
 
         // mod translations
         foreach (IModMetadata metadata in mods)
         {
-            // top-level mod
+            try
             {
-                var translations = this.ReadTranslationFiles(Path.Combine(metadata.DirectoryPath, "i18n"), out IList<string> errors);
-                if (errors.Any())
+                // top-level mod
                 {
-                    metadata.LogAsMod("Mod couldn't load some translation files:", LogLevel.Warn);
-                    foreach (string error in errors)
-                        metadata.LogAsMod($"  - {error}", LogLevel.Warn);
+                    var translations = this.ReadTranslationFiles(Path.Combine(metadata.DirectoryPath, "i18n"), out IList<string> errors);
+                    if (errors.Any())
+                    {
+                        metadata.LogAsMod("Mod couldn't load some translation files:", LogLevel.Warn);
+                        foreach (string error in errors)
+                            metadata.LogAsMod($"  - {error}", LogLevel.Warn);
+                    }
+
+                    metadata.Translations?.SetTranslations(translations);
                 }
 
-                metadata.Translations!.SetTranslations(translations);
+                // fake content packs
+                foreach (ContentPack pack in metadata.GetFakeContentPacks())
+                    this.ReloadTranslationsForTemporaryContentPack(metadata, pack);
             }
-
-            // fake content packs
-            foreach (ContentPack pack in metadata.GetFakeContentPacks())
-                this.ReloadTranslationsForTemporaryContentPack(metadata, pack);
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
+            {
+                // An unreadable/vanishing translation folder for one mod must not abort startup.
+                try
+                {
+                    metadata.LogAsMod($"Mod couldn't load its translation files: {ex.Message}", LogLevel.Warn);
+                }
+                catch
+                {
+                    // logging a translation failure must never break startup
+                }
+            }
         }
     }
 
@@ -3069,15 +3206,29 @@ internal class SCore : IDisposable
     /// <param name="contentPack">The content pack instance.</param>
     private void ReloadTranslationsForTemporaryContentPack(IModMetadata parentMod, ContentPack contentPack)
     {
-        var translations = this.ReadTranslationFiles(Path.Combine(contentPack.DirectoryPath, "i18n"), out IList<string> errors);
-        if (errors.Any())
+        try
         {
-            parentMod.LogAsMod($"Generated content pack at '{PathUtilities.GetRelativePath(Constants.ModsPath, contentPack.DirectoryPath)}' couldn't load some translation files:", LogLevel.Warn);
-            foreach (string error in errors)
-                parentMod.LogAsMod($"  - {error}", LogLevel.Warn);
-        }
+            var translations = this.ReadTranslationFiles(Path.Combine(contentPack.DirectoryPath, "i18n"), out IList<string> errors);
+            if (errors.Any())
+            {
+                parentMod.LogAsMod($"Generated content pack at '{PathUtilities.GetRelativePath(Constants.ModsPath, contentPack.DirectoryPath)}' couldn't load some translation files:", LogLevel.Warn);
+                foreach (string error in errors)
+                    parentMod.LogAsMod($"  - {error}", LogLevel.Warn);
+            }
 
-        contentPack.TranslationImpl.SetTranslations(translations);
+            contentPack.TranslationImpl.SetTranslations(translations);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
+        {
+            try
+            {
+                parentMod.LogAsMod($"Generated content pack at '{contentPack.DirectoryPath}' couldn't load its translation files: {ex.Message}", LogLevel.Warn);
+            }
+            catch
+            {
+                // logging a translation failure must never break startup
+            }
+        }
     }
 
     /// <summary>Read translations from a directory containing JSON translation files.</summary>
@@ -3093,7 +3244,7 @@ internal class SCore : IDisposable
         {
             bool hasRootFiles = false;
 
-            foreach (var entry in this.GetTranslationFiles(folderPath))
+            foreach (var entry in this.GetTranslationFiles(folderPath, errors))
             {
                 // don't allow both top-level and directory translations
                 if (entry.isRootFile)
@@ -3157,33 +3308,51 @@ internal class SCore : IDisposable
 
     /// <summary>Get the translation files to load. This returns top-level files like <c>fr.json</c> first, followed by locale directory files like <c>fr/example.json</c>.</summary>
     /// <param name="folderPath">The folder path to search.</param>
-    private IEnumerable<(string locale, bool isRootFile, string relativePath, FileInfo file)> GetTranslationFiles(string folderPath)
+    /// <param name="errors">The errors indicating why the folder/entries couldn't be enumerated.</param>
+    private IReadOnlyList<(string locale, bool isRootFile, string relativePath, FileInfo file)> GetTranslationFiles(string folderPath, IList<string> errors)
     {
-        // get directory
-        DirectoryInfo translationsDir = new(folderPath);
-        if (!translationsDir.Exists)
-            yield break;
-
-        // get <locale>.json files
-        foreach (FileInfo file in translationsDir.EnumerateFiles("*.json"))
+        var results = new List<(string locale, bool isRootFile, string relativePath, FileInfo file)>();
+        try
         {
-            string locale = Path.GetFileNameWithoutExtension(file.Name.ToLower().Trim());
+            // get directory
+            DirectoryInfo translationsDir = new(folderPath);
+            if (!translationsDir.Exists)
+                return results;
 
-            yield return new(locale, true, file.Name, file);
-        }
-
-        // read <locale>/*.json files
-        foreach (DirectoryInfo localeDir in translationsDir.EnumerateDirectories())
-        {
-            string locale = Path.GetFileName(localeDir.Name.ToLower().Trim());
-
-            foreach (FileInfo file in localeDir.EnumerateFiles("*.json"))
+            // get <locale>.json files
+            foreach (FileInfo file in translationsDir.EnumerateFiles("*.json"))
             {
-                string relativePath = Path.GetRelativePath(translationsDir.FullName, file.FullName);
+                string locale = Path.GetFileNameWithoutExtension(file.Name.ToLower().Trim());
 
-                yield return new(locale, false, relativePath, file);
+                results.Add(new(locale, true, file.Name, file));
+            }
+
+            // read <locale>/*.json files
+            foreach (DirectoryInfo localeDir in translationsDir.EnumerateDirectories())
+            {
+                string locale = Path.GetFileName(localeDir.Name.ToLower().Trim());
+
+                try
+                {
+                    foreach (FileInfo file in localeDir.EnumerateFiles("*.json"))
+                    {
+                        string relativePath = Path.GetRelativePath(translationsDir.FullName, file.FullName);
+
+                        results.Add(new(locale, false, relativePath, file));
+                    }
+                }
+                catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException)
+                {
+                    errors.Add($"folder '{localeDir.Name}' couldn't be read: {ex.Message}");
+                }
             }
         }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or DirectoryNotFoundException or ArgumentException or NotSupportedException)
+        {
+            errors.Add($"translations folder '{folderPath}' couldn't be read: {ex.Message}");
+        }
+
+        return results;
     }
 
     /// <summary>Get the display name for the current graphics card, if available.</summary>
@@ -3337,6 +3506,15 @@ internal class SCore : IDisposable
     {
         try
         {
+            SaveGame.IsProcessing = false;
+        }
+        catch
+        {
+            // best-effort cleanup of the abandoned loader
+        }
+
+        try
+        {
             Game1.currentLoader = null;
         }
         catch (Exception ex)
@@ -3351,6 +3529,146 @@ internal class SCore : IDisposable
         catch (Exception ex)
         {
             this.Monitor.Log($"Could not return to the title screen after a save load failure: {ex.Message}", LogLevel.Warn);
+        }
+
+        this.EndLoaderPumpSession();
+    }
+
+    /// <summary>End the active save-loader pump session and release its loading-screen hold (safe to call when no session is active).</summary>
+    private void EndLoaderPumpSession()
+    {
+        this.LoaderPumpStarted = false;
+        this.LoaderPumpLoader = null;
+        this.LoaderLastStep = null;
+        this.LoaderSaveParsed = false;
+        this.LoaderYieldLogged = false;
+
+        if (this.LoaderPumpHeld)
+        {
+            this.LoaderPumpHeld = false;
+            try
+            {
+                LoadingProgress.Release();
+            }
+            catch
+            {
+                // cosmetic only
+            }
+        }
+    }
+
+    /// <summary>Start (and draw the first frame of) the "LOADING SAVE" loading-screen session so the save read/deserialize phase is covered.</summary>
+    private void ShowSaveLoadingScreen()
+    {
+        try
+        {
+            Microsoft.Xna.Framework.Graphics.GraphicsDevice? device = Game1.graphics?.GraphicsDevice;
+            LoadingProgress.Show(device, "LOADING SAVE", "PREPARING SAVE DATA - PLEASE WAIT");
+        }
+        catch
+        {
+            // the loading screen is cosmetic only
+        }
+    }
+
+    /// <summary>Recover from a save that threw (faulted save task or serializer exception): log, show one toast, clear save-event latches and close the stuck save UI.</summary>
+    private void RecoverFailedSave(SGame instance, Exception ex)
+    {
+        try
+        {
+            string key = "save|" + ex.GetType().FullName + "|" + ex.Message;
+            if (this.SaveErrorThrottle.ShouldLog(key, out int suppressed))
+            {
+                string suppressedText = suppressed > 0 ? $" (same error repeated {suppressed} more time(s) in the last 10s; repeats are throttled)" : "";
+                this.LogManager.MonitorForGame.Log($"Save failed - progress was NOT saved: {ex.GetLogSummary()}{suppressedText}", LogLevel.Error);
+            }
+        }
+        catch
+        {
+            // logging must never make save recovery worse
+        }
+
+        ErrorOverlayBridge.Notify("Save failed", "Saving failed - progress was NOT saved. See the SMAPI log.", isError: true, 30_000);
+        this.ClearSaveEventLatches(instance);
+        this.CloseStuckSaveMenu();
+
+        try
+        {
+            SaveGame.IsProcessing = false;
+        }
+        catch
+        {
+            // best-effort recovery
+        }
+
+        try
+        {
+            Game1.game1.IsSaving = false;
+        }
+        catch
+        {
+            // best-effort recovery
+        }
+    }
+
+    /// <summary>Clear the save/create event latches so a failed save doesn't raise <c>Saved</c>/<c>DayStarted</c> on the next tick.</summary>
+    private void ClearSaveEventLatches(SGame instance)
+    {
+        try
+        {
+            instance.IsBetweenSaveEvents = false;
+            instance.IsBetweenCreateEvents = false;
+        }
+        catch
+        {
+            // best-effort recovery
+        }
+    }
+
+    /// <summary>Close a stuck save menu: either a top-level <see cref="SaveGameMenu"/> or the private one owned by <see cref="ShippingMenu"/>.</summary>
+    private void CloseStuckSaveMenu()
+    {
+        try
+        {
+            switch (Game1.activeClickableMenu)
+            {
+                case SaveGameMenu menu:
+                    menu.exitThisMenu(false);
+                    break;
+
+                case ShippingMenu shipping:
+                    {
+                        Type type = typeof(ShippingMenu);
+                        FieldInfo? saveMenuField = type.GetField("saveGameMenu", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                        if (saveMenuField?.GetValue(shipping) is SaveGameMenu nested)
+                        {
+                            try
+                            {
+                                nested.Dispose();
+                            }
+                            catch
+                            {
+                                // best-effort cleanup of the nested menu
+                            }
+
+                            saveMenuField.SetValue(shipping, null);
+                        }
+
+                        type.GetField("savedYet", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public)?.SetValue(shipping, true);
+                    }
+                    break;
+            }
+        }
+        catch (Exception closeEx)
+        {
+            try
+            {
+                this.Monitor.Log($"Could not close the save menu after a save error: {closeEx.Message}", LogLevel.Warn);
+            }
+            catch
+            {
+                // recovery must never throw
+            }
         }
     }
 

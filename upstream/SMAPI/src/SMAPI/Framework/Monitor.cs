@@ -159,6 +159,14 @@ internal class Monitor : IMonitor
         this.LogImpl(this.Source, message, ConsoleLogLevel.Critical);
     }
 
+    /// <summary>Write a message to the log without raising the automatic error toast (for callers that show their own summary toast).</summary>
+    /// <param name="message">The message to log.</param>
+    /// <param name="level">The log level.</param>
+    internal void LogWithoutToast(string message, LogLevel level = LogLevel.Trace)
+    {
+        this.LogImpl(this.Source, message, (ConsoleLogLevel)level, raiseToast: false);
+    }
+
     /// <summary>Log console input from the user.</summary>
     /// <param name="input">The user input to log.</param>
     internal void LogUserInput(string input)
@@ -179,7 +187,8 @@ internal class Monitor : IMonitor
     /// <param name="source">The name of the mod logging the message.</param>
     /// <param name="message">The message to log.</param>
     /// <param name="level">The log level.</param>
-    private void LogImpl(string source, string message, ConsoleLogLevel level)
+    /// <param name="raiseToast">Whether an error-level message should also be queued as a toast.</param>
+    private void LogImpl(string source, string message, ConsoleLogLevel level, bool raiseToast = true)
     {
         lock (this.Sync)
         {
@@ -210,8 +219,14 @@ internal class Monitor : IMonitor
             InvokeLogSink(fullMessage);
 #endif
 
-            // surface error-level messages as a non-blocking in-game toast (full details remain in the log above)
-            if (level is ConsoleLogLevel.Error or ConsoleLogLevel.Alert or ConsoleLogLevel.Critical && !string.IsNullOrWhiteSpace(message))
+            // Surface error-level messages from mods as a non-blocking toast (full details remain in the log above).
+            // SMAPI's own monitors ("SMAPI"/"game") pair their error logs with explicit, deduplicated summary toasts
+            // at the catch/summary site; auto-toasting them here would duplicate every incident and flood the queue
+            // with structural log lines (skipped-mod blocks, crash-marker details).
+            if (raiseToast
+                && (level is ConsoleLogLevel.Error or ConsoleLogLevel.Alert or ConsoleLogLevel.Critical)
+                && !string.IsNullOrWhiteSpace(message)
+                && this.ModId is not ("SMAPI" or "game"))
             {
                 ErrorOverlayBridge.NotifyError(string.IsNullOrWhiteSpace(source) ? "SMAPI error" : source, message);
             }

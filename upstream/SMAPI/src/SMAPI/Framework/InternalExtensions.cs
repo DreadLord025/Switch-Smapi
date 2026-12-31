@@ -48,6 +48,18 @@ internal static class InternalExtensions
         metadata.Monitor.Log(message, level);
     }
 
+    /// <summary>Log a message using the mod's monitor without raising the automatic error toast (for callers that show their own summary toast).</summary>
+    /// <param name="metadata">The mod whose monitor to use.</param>
+    /// <param name="message">The message to log.</param>
+    /// <param name="level">The log severity level.</param>
+    public static void LogAsModWithoutToast(this IModMetadata metadata, string message, LogLevel level = LogLevel.Trace)
+    {
+        if (metadata.Monitor is Monitor monitor)
+            monitor.LogWithoutToast(message, level);
+        else
+            metadata.LogAsMod(message, level);
+    }
+
     /// <summary>Log a message using the mod's monitor, but only if it hasn't already been logged since the last game launch.</summary>
     /// <param name="metadata">The mod whose monitor to use.</param>
     /// <param name="message">The message to log.</param>

@@ -193,14 +193,49 @@ internal class LogManager : IDisposable
     /// <summary>Create a crash marker and duplicate the log into the crash log.</summary>
     public void WriteCrashLog()
     {
+        // Copy the crash log first, independently of the marker: a missing/unwritable smapi-internal folder
+        // must not lose the only crash diagnostic.
         try
         {
-            File.WriteAllText(Constants.FatalCrashMarker, string.Empty);
             File.Copy(this.LogFile.Path, Constants.FatalCrashLog, overwrite: true);
         }
         catch (Exception ex)
         {
-            this.Monitor.Log($"SMAPI failed trying to track the crash details: {ex.GetLogSummary()}", LogLevel.Error);
+            this.Monitor.Log($"SMAPI failed trying to copy the crash log: {ex.GetLogSummary()}", LogLevel.Warn);
+        }
+
+        // The crash marker is best-effort; create its folder if it was deleted.
+        try
+        {
+            string? markerDir = Path.GetDirectoryName(Constants.FatalCrashMarker);
+            if (!string.IsNullOrEmpty(markerDir) && !Directory.Exists(markerDir))
+                Directory.CreateDirectory(markerDir!);
+            File.WriteAllText(Constants.FatalCrashMarker, string.Empty);
+        }
+        catch (Exception ex)
+        {
+            this.Monitor.Log($"SMAPI failed trying to write the crash marker: {ex.GetLogSummary()}", LogLevel.Warn);
+        }
+    }
+
+    /// <summary>Delete the crash marker after a clean exit so the next launch doesn't report a false "previous session crashed".</summary>
+    public void ClearCrashMarker()
+    {
+        try
+        {
+            if (File.Exists(Constants.FatalCrashMarker))
+                File.Delete(Constants.FatalCrashMarker);
+        }
+        catch (Exception ex)
+        {
+            try
+            {
+                this.Monitor.Log($"SMAPI couldn't clear the crash marker on exit: {ex.Message}", LogLevel.Warn);
+            }
+            catch
+            {
+                // shutdown logging must never throw
+            }
         }
     }
 
@@ -248,21 +283,65 @@ internal class LogManager : IDisposable
         }
 
         // show details if game crashed during last session
+        string notifiedMarker = Path.Combine(Constants.LogDir, "SMAPI-crash-notified.marker");
         try
         {
             if (File.Exists(Constants.FatalCrashMarker))
             {
-                this.Monitor.Log("The game crashed last time you played. If it happens repeatedly, see 'get help' on https://smapi.io.", LogLevel.Error);
-                this.Monitor.Log("If you ask for help, make sure to share your SMAPI log: https://smapi.io/log.", LogLevel.Error);
-                this.Monitor.Log("Press any key to delete the crash data and continue playing.", LogLevel.Info);
+                bool alreadyNotified = File.Exists(notifiedMarker);
+
+                // Delete the marker before notifying so a failed delete can't repeat the notice every launch;
+                // if it can't be deleted (read-only SD), remember in the log dir that the notice was shown.
+                try
+                {
+                    File.Delete(Constants.FatalCrashMarker);
+                }
+                catch (Exception ex)
+                {
+                    this.Monitor.Log($"SMAPI couldn't clear the crash marker: {ex.Message}", LogLevel.Warn);
+                }
+
+                if (!alreadyNotified)
+                {
+                    this.Monitor.Log("The game crashed last time you played. If it happens repeatedly, see 'get help' on https://smapi.io.", LogLevel.Error);
+                    this.Monitor.Log("If you ask for help, make sure to share your SMAPI log: https://smapi.io/log.", LogLevel.Error);
+                    this.Monitor.Log("Press any key to delete the crash data and continue playing.", LogLevel.Info);
 #if !SMAPI_NO_JIT
-                Console.ReadKey();
-                File.Delete(Constants.FatalCrashLog);
+                    Console.ReadKey();
+                    File.Delete(Constants.FatalCrashLog);
 #endif
-                // no-JIT: surface the crash as a non-blocking toast, keep the crash log for reference,
-                // and clear only the marker so the notice is shown once per crash.
-                ErrorOverlayBridge.Notify("Previous session crashed", "See SMAPI-crash.txt in the logs folder - details in the SMAPI log", isError: true, 15_000);
-                File.Delete(Constants.FatalCrashMarker);
+                    // no-JIT: surface the crash as a non-blocking toast, keep the crash log for reference,
+                    // and clear only the marker so the notice is shown once per crash.
+                    ErrorOverlayBridge.Notify("Previous session crashed", "See SMAPI-crash.txt in the logs folder - details in the SMAPI log", isError: true, 15_000);
+                }
+
+                try
+                {
+                    if (File.Exists(Constants.FatalCrashMarker))
+                    {
+                        Directory.CreateDirectory(Constants.LogDir);
+                        File.WriteAllText(notifiedMarker, string.Empty);
+                    }
+                    else if (File.Exists(notifiedMarker))
+                    {
+                        File.Delete(notifiedMarker);
+                    }
+                }
+                catch
+                {
+                    // best-effort bookkeeping
+                }
+            }
+            else if (File.Exists(notifiedMarker))
+            {
+                try
+                {
+                    File.Delete(notifiedMarker);
+                }
+                catch
+                {
+                    // best-effort cleanup
+                }
             }
         }
         catch (Exception ex)

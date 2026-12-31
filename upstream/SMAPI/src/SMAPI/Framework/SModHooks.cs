@@ -65,19 +65,35 @@ internal class SModHooks : DelegatingModHooks
     /// <inheritdoc />
     public override Task StartTask(Task task, string id)
     {
+#if SMAPI_NO_JIT
+        // The embedded host runs the loader pump on the main thread with a per-tick iteration budget and a stall
+        // watchdog. Running the task synchronously here would block the pump inside a single MoveNext forever if
+        // the task hangs; run it on a worker thread instead (SMAPI raises no mod events while loadingMode/saving,
+        // so this matches the game's async task design without racing mod code).
+        this.Monitor.VerboseLog($"Scheduling '{id}' task on a worker thread.");
+        _ = Task.Run(() => task.RunSynchronously());
+        return task;
+#else
         this.Monitor.Log($"Synchronizing '{id}' task...");
         task.RunSynchronously();
         this.Monitor.Log("   task complete.");
         return task;
+#endif
     }
 
     /// <inheritdoc />
     public override Task<T> StartTask<T>(Task<T> task, string id)
     {
+#if SMAPI_NO_JIT
+        this.Monitor.VerboseLog($"Scheduling '{id}' task on a worker thread.");
+        _ = Task.Run(() => task.RunSynchronously());
+        return task;
+#else
         this.Monitor.Log($"Synchronizing '{id}' task...");
         task.RunSynchronously();
         this.Monitor.Log("   task complete.");
         return task;
+#endif
     }
 
     /// <inheritdoc />

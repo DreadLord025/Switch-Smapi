@@ -34,6 +34,9 @@ internal class SGame : Game1
     /// <summary>The maximum number of consecutive attempts SMAPI should make to recover from a draw error.</summary>
     private readonly Countdown DrawCrashTimer = new(60); // 60 ticks = roughly one second
 
+    /// <summary>Whether the persistent draw failure was already reported for the current failure streak.</summary>
+    private bool DrawCrashReported;
+
     /// <summary>Throttles repeated identical draw-loop errors so a broken frame doesn't flood the SD log.</summary>
     private readonly ErrorThrottle DrawErrorThrottle = new(10_000);
 
@@ -284,6 +287,7 @@ internal class SGame : Game1
             base._draw(gameTime, target_screen);
             this.OnRendered(target_screen);
             this.DrawCrashTimer.Reset();
+            this.DrawCrashReported = false;
         }
         catch (Exception ex)
         {
@@ -299,11 +303,15 @@ internal class SGame : Game1
             }
 
             // Never exit silently: once the recovery budget is exhausted, show a persistent toast and keep the
-            // process alive so the player can read the error / return to the menu, then reset the budget.
+            // process alive so the player can read the error / return to the menu. Report once per failure streak.
             if (!this.DrawCrashTimer.Decrement())
             {
-                this.Monitor.LogFatal("The game crashed when drawing repeatedly, and SMAPI was unable to recover the game. Keeping the game running and showing an error toast; see the SMAPI log.");
-                ErrorOverlayBridge.Notify("Draw error - game may not recover", "Drawing failed repeatedly - see the SMAPI log", isError: true, 30_000);
+                if (!this.DrawCrashReported)
+                {
+                    this.DrawCrashReported = true;
+                    this.Monitor.LogFatal("The game crashed when drawing repeatedly, and SMAPI was unable to recover the game. Keeping the game running and showing an error toast; see the SMAPI log.");
+                    ErrorOverlayBridge.Notify("Draw error - game may not recover", "Drawing failed repeatedly - see the SMAPI log", isError: true, 30_000);
+                }
                 this.DrawCrashTimer.Reset();
             }
 
